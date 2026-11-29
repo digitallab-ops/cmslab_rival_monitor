@@ -383,9 +383,19 @@ def final_checks(dry: bool) -> tuple:
         say("[리허설] 최종 검증 생략")
         return True, True
     def run(args):
+        # 🔴 부모의 환경을 그대로 물려주면 **옛 DB 를 검증하게 된다.**
+        # 부모는 맨 위에서 `import config.settings` 할 때 load_dotenv() 로
+        # *교체 전* .env(Supabase)의 DB_* 를 os.environ 에 이미 올려놨다.
+        # load_dotenv 는 이미 있는 환경변수를 덮어쓰지 않으므로, 자식이 새 .env 를
+        # 읽어도 물려받은 옛 값이 이긴다.
+        # 11/28 실제로 이 일이 났다 — 최종 검증이 Supabase 를 보고 "통과 ✅" 를
+        # 찍었다. 전환 자체는 정상이었지만 **틀린 초록불**이었다.
+        # 그래서 DB_* 만 빼고 넘긴다. 자식은 새 .env 를 읽는다.
+        env = {k: v for k, v in os.environ.items()
+               if k not in DB_KEYS and k != "DB_SSLMODE"}
         r = subprocess.run([sys.executable, "-X", "utf8",
                             str(PROJ / "tools" / "cutover.py")] + args,
-                           capture_output=True, text=True,
+                           capture_output=True, text=True, env=env,
                            encoding="utf-8", errors="replace", timeout=900)
         for ln in (r.stdout or "").splitlines():
             say("  " + ln)
