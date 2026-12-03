@@ -215,6 +215,27 @@ def high_alert_is_duplicate(session: Session, article, window_hours: int = 72) -
     return any(_same_event(sig, r[0] or "") for r in rows)
 
 
+def already_alerted(session: Session, brand: str, country: str,
+                    activity_type: str, text_sig: str,
+                    window_hours: int = 24) -> bool:
+    """이 사건이 최근 window 내에 **이미 속보로 나갔는지**.
+
+    `high_alert_is_duplicate` 와 같은 판정인데, ORM 객체가 아니라 값으로 묻는다.
+    오후 다이제스트가 쓴다 — 오전에 속보로 한 번 보낸 기사를 오후에 또 요약해
+    보내고 있었다(같은 내용이 하루 두 번 갔다).
+    """
+    _ensure_high_alert_log(session)
+    if not text_sig:
+        return False
+    cutoff = datetime.utcnow() - timedelta(hours=window_hours)
+    rows = session.execute(text(f"""
+        SELECT sig FROM {DB_SCHEMA}.high_alert_log
+        WHERE brand = :b AND country = :c AND activity_type = :a AND sent_at >= :cut
+        ORDER BY sent_at DESC LIMIT 40
+    """), {"b": brand, "c": country, "a": activity_type, "cut": cutoff}).fetchall()
+    return any(_same_event(text_sig, r[0] or "") for r in rows)
+
+
 def record_high_alert(session: Session, article) -> None:
     """발송한 HIGH 속보를 로그에 기록(이후 중복 판단 기준)."""
     _ensure_high_alert_log(session)

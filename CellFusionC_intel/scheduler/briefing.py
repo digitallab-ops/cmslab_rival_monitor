@@ -513,6 +513,31 @@ def generate_afternoon_digest() -> str:
         logger.info("오후 다이제스트: 새 HIGH 없음 — 발송 스킵")
         return ""
 
+    # 🔴 오전에 **속보로 이미 나간 건은 뺀다.** 안 빼면 같은 사건이 하루 두 번 간다
+    # (오전 속보 1통 + 오후 다이제스트에 또). 사람은 같은 걸 두 번 읽고,
+    # 그만큼 다른 알림이 묻힌다.
+    # 남는 게 없으면 아예 안 보낸다 — '오전에 보낸 것만 다시 정리한 글'은 소음이다.
+    from storage.repository import already_alerted
+    _sess = get_session()
+    try:
+        fresh = [r for r in high
+                 if not already_alerted(_sess, r[0], r[1], r[2],
+                                        (r[4] or ""), window_hours=12)]
+    except Exception as e:                 # 대조 실패로 다이제스트를 죽이지 않는다
+        logger.warning("오후 다이제스트 속보 대조 실패(전체 발송): %s", e)
+        fresh = high
+    finally:
+        _sess.close()
+
+    dropped = len(high) - len(fresh)
+    if not fresh:
+        logger.info("오후 다이제스트: HIGH %d건이 전부 오전 속보로 나감 — 발송 스킵", dropped)
+        return ""
+    if dropped:
+        logger.info("오후 다이제스트: 속보 중복 %d건 제외 (%d → %d건)",
+                    dropped, len(high), len(fresh))
+    high = fresh
+
     data_prompt = "\n".join(_fmt_line(r, 180) for r in high[:12])
     system = (
         "당신은 씨엠에스랩 경쟁 인텔리전스 분석가입니다. 오늘 오전 새로 잡힌 '중요(HIGH)' 활동만 "

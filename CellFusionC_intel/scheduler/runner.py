@@ -152,10 +152,24 @@ def _run_collection(label: str, brands: list[str], countries: list[str],
     logger.info("=== [%s] 수집 완료 — 신규 %d건(HIGH %d) / 오류 %d / OpenAI %d콜 $%.3f ===",
                 label, agg["saved"], agg["high"], agg["errors"],
                 usage["calls"], usage["cost_usd"])
-    try:
-        notify_collection_summary(label, agg)
-    except Exception as e:
-        logger.warning("수집 요약 Slack 전송 실패: %s", e)
+    # 🔴 **정상이면 슬랙에 안 보낸다.** 예전엔 수집이 끝날 때마다 요약을 쐈다 —
+    # 하루 2~3통이고 거의 다 "신규 42건 / 오류 0 / $0.03"이라 읽을 게 없었다.
+    # 그게 쌓여서 진짜 봐야 할 속보·악재가 묻혔다.
+    #
+    # 조용해도 괜찮은 이유: 수집이 돌았다는 증거는 **아침 브리핑이 온 것**이고,
+    # 멈추거나 이상해지는 건 watchdog 이 따로 본다. 로그에는 그대로 남는다.
+    # 보내는 경우는 둘뿐이다 —
+    #   · 오류가 있다            → 사람이 봐야 한다
+    #   · 한 건도 못 건졌다      → '조용한 실패'일 수 있다(차단·키만료). 0건은 정상이 아니다.
+    _quiet = not agg["errors"] and agg["saved"] > 0
+    if _quiet:
+        logger.info("[%s] 정상 — 수집 요약 슬랙 생략(신규 %d건, 오류 0)",
+                    label, agg["saved"])
+    else:
+        try:
+            notify_collection_summary(label, agg)
+        except Exception as e:
+            logger.warning("수집 요약 Slack 전송 실패: %s", e)
     # AI 파수꾼 — 수집 직후 소스/리테일/오류율 이상 감지→진단→슬랙(실패해도 무해)
     try:
         from scheduler.watchdog import run_watchdog
