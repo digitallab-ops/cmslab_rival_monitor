@@ -405,6 +405,26 @@ def job_dart_financials() -> None:
         logger.warning("NICE 매칭 재계산 스킵: %s", e)
 
 
+def job_dart_filings() -> None:
+    """DART 경쟁사 공시 수집 (사건 신호). 매일 — 재무와 달리 그날그날 나온다.
+
+    재무(월2회)와 **주기가 다른 이유**: 실적은 분기에 한 번 바뀌지만 인수·공급계약·
+    불성실공시는 아무 날에나 뜨고, 늦게 알면 값이 없다. 실측으로 에이피알의
+    닥터멜락신 인수가 11/26 공시인데 뉴스는 11/18 '검토'까지만 잡았다.
+    호출량은 매핑된 회사 × 2종이라 하루 20회 내외다(DART 일 2만 건 제한).
+    """
+    logger.info("=== [일간] DART 경쟁사 공시 수집 시작 ===")
+    try:
+        from signals.dart_filings import run as run_filings
+        r = run_filings()
+        logger.info("DART 공시 수집 완료: 매핑 %d개사 / 신규 %d건(슬랙 %d) %s",
+                    r["resolved"], r["new"], r.get("notified", 0),
+                    r["by_category"] or "")
+    except Exception as e:
+        logger.warning("DART 공시 수집 스킵(OPENDART_KEY/네트워크 확인): %s", e)
+        _mark_failed("dart_filings", e)
+
+
 def job_watch_scoreboard() -> None:
     """적중표 — 브리핑이 짚은 것을 추출하고, 기한이 된 것을 채점한다.
 
@@ -1021,6 +1041,19 @@ def create_scheduler() -> BackgroundScheduler:
         trigger=CronTrigger(day="4,19", hour=6, minute=40),
         id="dart_financials",
         name="[월2회] DART 경쟁사 재무 수집",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 매일 06:45 KST — DART 경쟁사 공시(사건 신호). 재무(월2회)와 별개다.
+    # 매일 도는 이유: 인수·공급계약·불성실공시는 아무 날에나 뜨고 늦으면 값이 없다.
+    # 같은 공시는 rcept_no 가 PK 라 재수집해도 중복이 안 쌓인다 — 90일 창을 매일 훑어도
+    # 새로 들어오는 것만 센다.
+    scheduler.add_job(
+        job_dart_filings,
+        trigger=CronTrigger(hour=6, minute=45),
+        id="dart_filings",
+        name="[일간] DART 경쟁사 공시 수집",
         max_instances=1,
         coalesce=True,
     )
