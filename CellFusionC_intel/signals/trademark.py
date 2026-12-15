@@ -6,8 +6,12 @@ KIPRIS Plus '해외상표' API(ForeignTradeMark)로 브랜드 상표명 검색 �
 rival_intel.trademark_filings에 적재.
 
 자격증명: .env KIPRIS_KEY (plus.kipris.or.kr accessKey, data.go.kr 키와 다름).
-한계: 이 API는 미국·일본 등록공보만(EU·중국 없음). '등록'공보라 출원 직후엔 시차 가능
-      (단 applicationDate 필드로 실제 출원 시점 파악). 화장품 NICE 03류로 정밀도 보정.
+한계: 이 API는 미국·일본 등록공보만. **EU·중국·동남아는 수집 경로가 아예 없다** —
+      화면에 0건으로 적으면 거짓말이 되니 '안 봤다'로 적어야 한다.
+      '등록'공보라 출원 직후엔 시차 가능(단 applicationDate로 실제 출원 시점 파악).
+      화장품 NICE 03류로 정밀도 보정.
+      🔴 일본은 출원인 칸이 거의 비어 온다(실측 265건 중 248건). 그래서 출원인이
+      없을 때만 상표명으로 추정하고(_mark_match), 그 건은 mark_match 컬럼에 표시한다.
 """
 
 import os
@@ -97,6 +101,69 @@ def _is_own(brand: str, applicant: str) -> bool:
         if n and len(n) >= 3 and n in runs:
             return True
     return False
+
+
+_MARK_MIN = 4        # 이 길이 미만의 브랜드 이름은 이름매칭을 안 쓴다(아래 설명)
+
+# 이름이 더 긴 단어의 앞부분과 겹치는 브랜드 — '정확히 같을 때'만 인정하고
+# 뒤에 뭐가 더 붙은 건 안 본다. 전부 실제 일본 데이터에서 걸린 것이다.
+#   Amuse → 'AMUSEMENT PARK'(유원지) · 'AMUSEMENT COLOR'
+#   Manyo → '万葉の雫 MANYOUNOSIZUKU' · '万葉千華 MANYOSENKA'
+#   Ilso  → 'ILSOLE'(이탈리아어 '태양')
+#   GlowM → 'GLOW MANSION' · 'GLOW MELT' · 'GLOW MORE' · 'GLOW MOIST' (9건 전부 오탐)
+MARK_PREFIX_UNSAFE = {"Amuse", "Manyo", "Ilso", "GlowM"}
+
+
+def _mark_match(brand: str, mark: str) -> bool:
+    """상표명이 이 브랜드 이름으로 **시작하는가**. 출원인이 없을 때의 대체 판정.
+
+    일본 건은 KIPRIS가 출원인을 안 준다 — 실측으로 265건 중 248건이 빈칸이다
+    (미국은 544건 중 3건). _is_own()은 출원인이 없으면 무조건 False라 일본이
+    통째로 떨어져 화면에는 '일본 0건'으로 보였다. 0건이 아니라 판정 불가였고,
+    그 사이에 메디큐브가 2026-11-13에 낸 일본 상표가 조용히 사라져 있었다.
+
+    그래서 출원인이 비어 있을 때만 이름으로 대신 본다. 규칙은 둘이다.
+
+    ① **시작**만 인정한다. 가운데 일치는 안 본다.
+         'MEDICUBEBLACKRICEENZYME'.startswith('MEDICUBE') → ✓
+         'SOAPMUSEUM'.startswith('EUM')                   → ✗  (Eum 오탐 차단)
+       일본 응답은 공백을 지운 채로 온다('MEDICUBEBLACKRICEENZYME'). 그래서
+       _is_own()이 쓰는 토큰 경계 방식을 여기 쓸 수 없다 — 통째로 한 토큰이라
+       진짜 건까지 전부 떨어진다. 시작 비교가 이 데이터에 맞는 유일한 방식이다.
+
+    ② **%d자 미만 이름은 아예 안 쓴다.** 시작 비교는 짧은 이름에서 쉽게 깨진다 —
+       'AHC'는 'AHCHOO'(재채기)에, 'EUM'은 'EUMENIDES'에 걸린다. 짧은 이름은
+       판정 불가로 남기는 게 틀리게 참이라고 하는 것보다 낫다.
+
+    ③ 이름이 더 긴 단어의 앞부분과 겹치는 브랜드(MARK_PREFIX_UNSAFE)는 **정확히
+       같을 때만** 인정한다. 어뮤즈가 'AMUSEMENT PARK'를, GlowM이 'GLOW MANSION'을
+       물고 들어왔다 — 그 브랜드들은 뒤에 뭐가 붙으면 믿지 않는다.
+
+    이건 '확인'이 아니라 '추정'이다. 호출부가 mark_match 컬럼에 따로 적어서,
+    나중에 확인된 건과 추정된 건을 갈라 셀 수 있게 한다.
+    """
+    term = _norm_applicant(SEARCH_TERMS.get(brand, brand))
+    if len(term) < _MARK_MIN:
+        return False
+    mk = _norm_applicant(mark)
+    if brand in MARK_PREFIX_UNSAFE:
+        return mk == term
+    return mk.startswith(term)
+
+
+_mark_match.__doc__ = (_mark_match.__doc__ or "") % _MARK_MIN
+
+
+def _own_or_mark(brand: str, applicant: str, mark: str) -> bool:
+    """자사 출원으로 볼 것인가. 출원인이 있으면 출원인이 **먼저**다.
+
+    출원인이 적혀 있는데 남의 회사면 그건 남의 것이다 — 이름이 비슷해도 아니다
+    ('HABIB AMERICAN BANK'가 Abib로 잡혔던 건이 그래서 걸러진다). 이름매칭은
+    출원인 칸이 아예 비었을 때만 쓴다.
+    """
+    if (applicant or "").strip():
+        return _is_own(brand, applicant)
+    return _mark_match(brand, mark)
 
 
 _FIELDS = {"applicant", "applicationNumber", "applicationDate", "registrationDate",
@@ -192,6 +259,7 @@ def _ensure_table(session) -> None:
             cls_code VARCHAR(80),
             is_cosmetic BOOLEAN DEFAULT FALSE,
             is_own BOOLEAN DEFAULT FALSE,        -- 출원인이 실제 운영사(스쿼터·오탐 구분)
+            mark_match BOOLEAN DEFAULT FALSE,    -- 출원인이 없어 상표명으로 추정한 건
             fetched_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             UNIQUE(brand, country, app_number)
         )
@@ -200,6 +268,10 @@ def _ensure_table(session) -> None:
     session.execute(text(
         f"ALTER TABLE {DB_SCHEMA}.trademark_filings "
         f"ADD COLUMN IF NOT EXISTS is_own BOOLEAN DEFAULT FALSE"
+    ))
+    session.execute(text(
+        f"ALTER TABLE {DB_SCHEMA}.trademark_filings "
+        f"ADD COLUMN IF NOT EXISTS mark_match BOOLEAN DEFAULT FALSE"
     ))
     session.execute(text(
         f"CREATE INDEX IF NOT EXISTS ix_trademark_brand_date "
@@ -219,11 +291,11 @@ def _save(session, brand: str, country: str, rec: dict) -> bool:
     row = session.execute(text(f"""
         INSERT INTO {DB_SCHEMA}.trademark_filings
             (brand, country, mark_name, applicant, right_holder, app_number,
-             app_date, reg_date, nice_code, cls_code, is_cosmetic, is_own)
-        VALUES (:b, :c, :mk, :ap, :rh, :an, :ad, :rd, :nc, :cl, :cos, :own)
+             app_date, reg_date, nice_code, cls_code, is_cosmetic, is_own, mark_match)
+        VALUES (:b, :c, :mk, :ap, :rh, :an, :ad, :rd, :nc, :cl, :cos, :own, :mm)
         ON CONFLICT (brand, country, app_number) DO UPDATE SET
             reg_date = EXCLUDED.reg_date, is_cosmetic = EXCLUDED.is_cosmetic,
-            is_own = EXCLUDED.is_own, fetched_at = NOW()
+            is_own = EXCLUDED.is_own, mark_match = EXCLUDED.mark_match, fetched_at = NOW()
         RETURNING (xmax = 0) AS inserted
     """), {
         "b": brand, "c": country,
@@ -237,7 +309,12 @@ def _save(session, brand: str, country: str, rec: dict) -> bool:
         "cl": rec.get("tradeMarkClassificationCode", "")[:80],
         "cos": _nice_has_cosmetic(rec.get("niceCode", ""),
                                   rec.get("tradeMarkClassificationCode", "")),
-        "own": _is_own(brand, rec.get("applicant", "")),
+        "own": _own_or_mark(brand, rec.get("applicant", ""),
+                            rec.get("tradeMarkName", "")),
+        # 출원인이 비어 이름으로 추정한 건인지 따로 남긴다 — '확인'과 '추정'을
+        # 나중에 갈라 셀 수 있어야 한다.
+        "mm": (not (rec.get("applicant", "") or "").strip()
+               and _mark_match(brand, rec.get("tradeMarkName", ""))),
     }).fetchone()
     return bool(row[0]) if row else False
 
@@ -281,14 +358,18 @@ def run() -> dict:
                     inserted = _save(session, brand, cc, rec)
                     saved += 1
                     n_b += 1
-                    is_own_ = _is_own(brand, rec.get("applicant", ""))
+                    is_own_ = _own_or_mark(brand, rec.get("applicant", ""),
+                                           rec.get("tradeMarkName", ""))
                     if is_cos:
                         cosmetic += 1
                     if is_own_:
                         own += 1
                         n_own += 1
                     # 신규 insert + 자기출원 + 화장품 + 최근 출원 → 진출 선행 조기경보 대상
-                    ad = _parse_date(rec.get("applicationDate", ""))
+                    # 일본은 출원일이 자주 비어 있다(실측 265건 중 58건). 출원일이
+                    # 없다고 알림에서 빼면 그 건은 영영 안 보인다 — 등록일로 대신 본다.
+                    ad = (_parse_date(rec.get("applicationDate", ""))
+                          or _parse_date(rec.get("registrationDate", "")))
                     if inserted and is_own_ and is_cos and ad and ad >= recent_cut:
                         new_filings.append({"brand": brand, "country": cc,
                                             "mark": (rec.get("tradeMarkName", "") or "")[:90],

@@ -74,7 +74,6 @@ Get-Content CellFusionC_intel\logs\scheduler.log -Tail 20
 | `DATA_GO_KR_KEY` | 관세청 수출통계 | data.go.kr (무료, 디코딩키) |
 | `OPENDART_KEY` | DART 재무 | opendart.fss.or.kr (무료) |
 | `KIPRIS_KEY` | KIPRIS 해외상표 accessKey | plus.kipris.or.kr (무료, 월1000콜, **연 단위 갱신**) |
-| `EUIPO_KEY`/`EUIPO_SECRET` | 유럽 상표(EUIPO) | euipo.europa.eu |
 | `YOUTUBE_API_KEY` | 유튜브 버즈·언어권 분석 | 무료 1일 10,000유닛 (search.list=100, videos.list=1) |
 | `ADMIN_KEY` | 🔒 관리자 게이팅 — 기간 조회·CSV 내려받기·재생성 | 임의 문자열 |
 | `SLACK_MENTION_IDS` | 알림에 붙일 멘션 대상 | 채널 음소거 시에도 알림이 뜨게 |
@@ -88,13 +87,14 @@ Get-Content CellFusionC_intel\logs\scheduler.log -Tail 20
 
 ---
 
-## 4. 스케줄 (KST, 로컬 스케줄러) — 잡 24종
+## 4. 스케줄 (KST, 로컬 스케줄러) — 잡 25종
 
 **수집**
 | 시각 | 작업 |
 |---|---|
 | 매일 05:30 / 06:40 | 자사(셀퓨전씨) 수집 · 자사 올영 성과 |
 | 매일 06:20 / 06:30 | 아마존 리테일 9개국 · 올리브영 국내 랭킹 |
+| 매일 07:00 | 식약처 기능성화장품 보고품목(제품 확정 신호) |
 | 매일 09:00, 18:00 | Tier1 브랜드×Tier1 국가 뉴스 수집 |
 | 매일 11:00 | 유튜브 버즈 보정(전 브랜드 커버) |
 | 매주 월 20:00 | 전체 브랜드×국가 풀스캔 |
@@ -144,7 +144,8 @@ Get-Content CellFusionC_intel\logs\scheduler.log -Tail 20
 | `competitor_financials` | DART 재무 — **분기 누적**(1Q/반기/3Q/연간). 단독분기가 아니다 |
 | `nice_financials` · `nice_company_brands` | NICE BizLine 재무(46,719행·7,222개사, 비상장 포함) + 브랜드 매칭 |
 | `consensus_financials` | 네이버 증권 확정·추정 실적. `is_estimate`로 구분 |
-| `trademark_filings` | KIPRIS·EUIPO 해외상표. `is_own`=자사 출원 |
+| `trademark_filings` | KIPRIS 해외상표(US·JP). `is_own`=자사 출원, `mark_match`=출원인 없어 상표명으로 추정 |
+| `mfds_items` | 식약처 보고품목. `product_key`=색상·호수 뗀 제품 단위, `matched_on`=제품명에서 걸린 브랜드 표기 |
 | `retail_rankings` | 아마존 9개국 제품 랭킹(일별) |
 | `oliveyoung_rankings` · `oliveyoung_reviews` | 올리브영 카테고리별 Top20 + 리뷰 감성 |
 | `social_metrics` · `youtube_lang` | 유튜브 버즈(브랜드 합계) + **언어권별** 조회수·대표영상 |
@@ -178,6 +179,7 @@ DB에만 넣으면 **기능마다 조용히 빠진다.** 승인은 DB로 들어�
 | 3 | `config/brands.py` `BRAND_KO_NAMES` | 네이버·장업신문이 **국내 기사를 못 긁음** |
 | 4 | `signals/dart_financials.py` `BRAND_CORP` — **회사명**(브랜드명 아님) | DART 재무 미매칭. 제로이드에 '제로이드'를 적어둬 계속 실패했다(실제 회사는 네오팜) |
 | 5 | `signals/trademark.py` `OWN_APPLICANTS` | 자사 상표를 남의 것으로 봐 **화면에서 브랜드가 통째로 사라짐**(피드가 `is_own`만 태움) |
+| 5-1 | `config/brands.py` `BRAND_KO_NAMES` 한글 음차 | 식약처 제품명은 전부 한글 음차라, 영문 이름만 있으면 그 브랜드는 **보고품목 0건**으로 남음 |
 | 6 | 상장사면 `signals/naver_consensus.py` `LISTED_PARENTS` | 추정 실적 안 나옴 |
 | 7 | `python -c "from signals.nice_financials import recompute_matches; recompute_matches()"` | **재무 탭에 행 자체가 안 생김**(매칭이 엑셀 적재 때 한 번만 계산됨) |
 | 8 | 과거 데이터 소급 — `retail_rankings.is_monitored`, `trademark_filings.is_own`, `oliveyoung_rankings.brand` | 수집 당시 값이라 등록해도 안 바뀜 |
@@ -202,6 +204,7 @@ python -m signals.google_trends      # 구글 검색
 python -m signals.dart_financials    # DART 재무(분기 포함)
 python -m signals.naver_consensus    # 네이버 증권 추정 실적
 python -m signals.trademark          # KIPRIS 상표
+python -m signals.mfds_items         # 식약처 보고품목(인자로 페이지 수)
 python -m signals.brand_discovery    # 신흥 브랜드 발견
 python -m analytics.watch_scoreboard # 적중표 추출·채점
 ```

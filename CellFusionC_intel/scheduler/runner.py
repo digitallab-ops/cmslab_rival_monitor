@@ -538,6 +538,51 @@ def _notify_new_trademarks(filings: list) -> None:
         logger.warning("신규 상표 Slack 전송 실패: %s", e)
 
 
+def _notify_new_mfds(items: list) -> None:
+    """신규 식약처 보고품목 = 제품 확정 조기경보 — webhook 없으면 스킵.
+
+    기사보다 앞선다. 신고는 그 회사가 **직접 낸 문서**라서, 제품명·SPF·PA가
+    이미 확정돼 있다. 기사만 보고 있으면 이 시점을 통째로 놓친다.
+    """
+    url = os.getenv("SLACK_WEBHOOK_URL", "")
+    if not url:
+        return
+    lines = []
+    for it in items:
+        spec = (" · SPF%s" % it["spf"]) if it.get("spf") else ""
+        lines.append("• %s *%s* — %s%s" % (it.get("date") or "-", it["brand"],
+                                           it["item"], spec))
+    text_msg = ("🧾 *제품 확정 조기경보 — 식약처 신규 보고품목*\n"
+                "_경쟁사가 품목을 신고했습니다. 제품명·규격이 문서로 확정된 시점입니다._\n"
+                + "\n".join(lines))
+    try:
+        from notifications.slack import send_text
+        send_text(text_msg)
+    except Exception as e:
+        logger.warning("신규 보고품목 Slack 전송 실패: %s", e)
+
+
+def job_mfds_items() -> None:
+    """식약처 기능성화장품 보고품목 수집(제품 확정 신호). 매일.
+
+    매일 도는 이유 — 이 API는 기간 필터가 없고 신고일 오름차순이라 **끝 페이지부터
+    거꾸로** 받는다. 하루치는 한 페이지도 안 되지만 끝쪽 12페이지(약 2~3개월)를
+    매번 훑는다. 같은 건은 (brand, report_seq)가 유니크라 다시 받아도 안 쌓인다.
+    """
+    logger.info("=== [일간] 식약처 보고품목 수집 시작 ===")
+    try:
+        from signals.mfds_items import run as run_mfds
+        r = run_mfds()
+        new = r.get("new_items", [])
+        logger.info("식약처 수집 완료: %d건 훑어 %d건 매칭(신규 %d)",
+                    r["scanned"], r["matched"], r["new"])
+        if new:
+            _notify_new_mfds(new[:8])
+    except Exception as e:
+        logger.warning("식약처 보고품목 수집 실패: %s", e)
+        _mark_failed("mfds_items", e)
+
+
 def job_trademark() -> None:
     """KIPRIS 해외상표 수집 (진출 선행신호) + 신규 출원 조기경보. 월1회."""
     logger.info("=== [월간] KIPRIS 해외상표 수집 시작 ===")
@@ -1068,6 +1113,17 @@ def create_scheduler() -> BackgroundScheduler:
         trigger=CronTrigger(hour=6, minute=45),
         id="dart_filings",
         name="[일간] DART 경쟁사 공시 수집",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 매일 07:00 KST — 식약처 보고품목(제품 확정 신호). DART 다음, 국내상표 앞.
+    # 이 신호는 기사보다 앞선다 — 신고만 돼 있고 기사가 없는 브랜드가 실제로 있다.
+    scheduler.add_job(
+        job_mfds_items,
+        trigger=CronTrigger(hour=7, minute=0),
+        id="mfds_items",
+        name="[일간] 식약처 보고품목 수집",
         max_instances=1,
         coalesce=True,
     )

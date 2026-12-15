@@ -2068,25 +2068,34 @@ def get_trademark_signals(session: Session, months: int = 18, limit: int = 24) -
     부풀고 점수(sub_trademark)까지 오염된다.
 
     trademark_filings 없으면 {feed:[], brands:[]}.
-    반환: {feed:[{brand,country,mark,date}], brands:[{brand,country,recent,total,latest}]}
+    반환: {feed:[{brand,country,mark,date,est}], brands:[{brand,country,recent,total,latest,est}]}
+
+    🔴 날짜는 app_date가 아니라 COALESCE(app_date, reg_date)로 본다. 일본 건은
+    출원일이 자주 비어 있어(실측 265건 중 58건) app_date만 보면 통째로 떨어진다.
+    🔴 est(=mark_match)는 '출원인이 없어서 상표명으로 추정한 건'이다. 확인된 건과
+    섞어서 한 숫자로 보여주면 안 된다 — 화면에서 갈라 적는다.
     """
     try:
         feed_rows = session.execute(text(f"""
-            SELECT brand, country, mark_name, app_date
+            SELECT brand, country, mark_name, COALESCE(app_date, reg_date) AS d,
+                   COALESCE(mark_match, FALSE) AS est
             FROM {DB_SCHEMA}.trademark_filings
-            WHERE is_own AND is_cosmetic AND app_date IS NOT NULL
+            WHERE is_own AND is_cosmetic
+              AND COALESCE(app_date, reg_date) IS NOT NULL
               AND country <> 'KR'
-              AND app_date >= (CURRENT_DATE - make_interval(months => :m))
-            ORDER BY app_date DESC LIMIT :lim2
+              AND COALESCE(app_date, reg_date) >= (CURRENT_DATE - make_interval(months => :m))
+            ORDER BY d DESC LIMIT :lim2
         """), {"m": months, "lim2": limit * 3}).fetchall()
         brand_rows = session.execute(text(f"""
             SELECT brand, country,
-                   COUNT(*) FILTER (WHERE app_date >= (CURRENT_DATE - make_interval(months => :m))) recent,
-                   COUNT(*) total, MAX(app_date) latest
+                   COUNT(*) FILTER (WHERE COALESCE(app_date, reg_date)
+                                    >= (CURRENT_DATE - make_interval(months => :m))) recent,
+                   COUNT(*) total, MAX(COALESCE(app_date, reg_date)) latest,
+                   BOOL_OR(COALESCE(mark_match, FALSE)) est
             FROM {DB_SCHEMA}.trademark_filings
             WHERE is_own AND is_cosmetic AND country <> 'KR'
             GROUP BY brand, country
-            HAVING MAX(app_date) IS NOT NULL
+            HAVING MAX(COALESCE(app_date, reg_date)) IS NOT NULL
             ORDER BY recent DESC, latest DESC
         """), {"m": months}).fetchall()
     except Exception:
@@ -2114,11 +2123,13 @@ def get_trademark_signals(session: Session, months: int = 18, limit: int = 24) -
         if any(b == r[0] and _SM(None, km, nm).ratio() >= 0.85 for b, km in kept):
             continue
         kept.append((r[0], nm))
-        feed.append({"brand": r[0], "country": r[1], "mark": r[2], "date": str(r[3])})
+        feed.append({"brand": r[0], "country": r[1], "mark": r[2], "date": str(r[3]),
+                     "est": bool(r[4])})
         if len(feed) >= limit:
             break
     brands = [{"brand": r[0], "country": r[1], "recent": r[2] or 0,
-               "total": r[3] or 0, "latest": str(r[4]) if r[4] else None}
+               "total": r[3] or 0, "latest": str(r[4]) if r[4] else None,
+               "est": bool(r[5])}
               for r in brand_rows]
     # 판독(AI 유추)은 화면 피드를 쓰면 안 된다. 피드는 전체 24행 상한이라
     # 출원이 많은 브랜드가 잘린다 — 메디큐브는 자사 상표 12건 중 1건만 남아

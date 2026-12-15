@@ -156,7 +156,7 @@ Render에 스케줄러를 두면 같은 잡이 두 곳에서 돌아 중복 수�
 
 **신호계층** (`signals/`, 13종) — 네이버·구글 검색 트렌드 · 관세청 수출 ·
 NICE 재무(비상장 포함) · DART 분기 · **네이버 증권 컨센서스**(추정 실적) ·
-KIPRIS/EUIPO 상표 · 아마존 9개국 · 올리브영 · 유튜브 버즈(언어권별) ·
+KIPRIS 해외상표(US·JP) · 아마존 9개국 · 올리브영 · 유튜브 버즈(언어권별) ·
 성분 인텔 · **신흥 브랜드 자동발견**
 
 **분석** (`analytics/`) — 모멘텀·수요 삼각검증·성장 스토리·기회 액션 생성 ·
@@ -179,7 +179,7 @@ KIPRIS/EUIPO 상표 · 아마존 9개국 · 올리브영 · 유튜브 버즈(언
 | DB | Supabase PostgreSQL · SQLAlchemy |
 | AI | gpt-4o-mini(필터·일간) / gpt-4o(분류·주간·챗봇) / text-embedding-3-small(중복병합) |
 | 봇 | slack-bolt(Socket Mode) + MCP(streamable-http) + 웹 챗봇 |
-| 외부 | 네이버 API HUB · 구글트렌드 · 관세청 · NICE BizLine · KIPRIS · EUIPO · DART · 네이버 증권 · 아마존 BSR · 올영 MCP |
+| 외부 | 네이버 API HUB · 구글트렌드 · 관세청 · NICE BizLine · KIPRIS · DART · 네이버 증권 · 아마존 BSR · 올영 MCP |
 
 ```bash
 cd CellFusionC_intel
