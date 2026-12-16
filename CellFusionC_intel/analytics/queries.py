@@ -5,6 +5,7 @@
 """
 
 import logging
+import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
@@ -3925,13 +3926,51 @@ def _fl_cat(name: str, spf: str) -> str:
     return "기타"
 
 
+def _fl_norm(s: str) -> str:
+    """글자와 숫자만 남긴다. 식약처는 공백 없는 음차, 기사는 공백·따옴표가 섞인다.
+    '아비브, 레드 이펙트 세럼 출시' → '아비브레드이펙트세럼출시'
+    """
+    return re.sub(r"[^0-9A-Za-z가-힣]", "", s or "").lower()
+
+
+def _fl_core(brand: str, pkey: str, konames: dict) -> str:
+    """제품명에서 브랜드 이름 부분을 뗀 '제품 고유 부분'.
+
+    식약처 제품명은 브랜드로 시작한다('닥터지레드블레미쉬히알시카선세럼').
+    브랜드째로 기사에 대보면 브랜드 이름만 스쳐도 맞은 걸로 쳐버린다.
+    '레드블레미쉬히알시카선세럼'만 남겨야 '그 제품' 얘기인지 알 수 있다.
+    """
+    s = _fl_norm(pkey)
+    for k in konames.get(brand) or []:
+        nk = _fl_norm(k)
+        if nk and s.startswith(nk):
+            return s[len(nk):]
+    return s
+
+
+_FL_CORE_MIN = 4             # 고유 부분이 이보다 짧으면 판정하지 않는다
+
+
 def get_field_landscape(session: Session, days: int = 60) -> dict:
     """경쟁사가 어느 분야에 몰려 있고 어디까지 와 있는가.
 
-    단계는 **코드가** 판정한다(문장이 아니라 규칙):
+    **브랜드 단계**는 코드가 판정한다(문장이 아니라 규칙):
       판매 중  리테일 랭킹 최신 캡처에 잡힘
       발표함   최근 days일 신제품 기사가 있음
-      발표 전  식약처 신고만 있고 기사도 랭킹도 없음  ← 가장 이른 신호
+      발표 전  식약처 신고만 있고 기사도 랭킹도 없음
+
+    **제품 단계**는 따로 본다 — 브랜드 단계로는 안 보이는 게 있기 때문이다.
+    브랜드가 A제품 보도자료를 내면 아직 아무도 모르는 B제품까지 '발표함'이 된다.
+    실측(2026-12-16)이 그대로 보여준다:
+      닥터지   신고=레드블레미쉬히알시카선세럼   기사=블랙스네일글로우퍼밍크림 21건
+      AHC     신고=유브이캡처에어리선스틱      기사=풀리프트아이크림 9건
+      센텔리안24 신고=360도샷PDRN리프팅겔마스크  기사=마데카크림 7건
+    기사는 이미 나온 걸 계속 홍보하고, 신고는 아직 안 알려진 걸 적는다.
+    그래서 제품마다 `told`(그 제품을 이름으로 말한 기사가 있나)를 따로 단다.
+
+    🔴 'told=False'는 흔하다(실측 103개 중 100개). 드문 신호가 아니라
+    **기본값**이다. 화면에서 '발표 전'이라는 말을 쓰면 브랜드 단계와 겹쳐
+    뜻이 두 개가 되므로, 제품 쪽은 '아직 안 알려진 제품'으로 부른다.
 
     반환 {asof, n_brands, days, rows[], intl{}}. rows 하나가 브랜드 하나다.
 
@@ -3976,10 +4015,14 @@ def get_field_landscape(session: Session, days: int = 60) -> dict:
         logger.warning("분야 판세: 리테일 랭킹 조회 실패 — %s", e)
         sold = set()
 
+    # 기사는 두 가지로 쓴다 — 브랜드 단계(있나 없나)와 제품 단계(이 제품을 말했나).
+    # 제품 쪽은 product_name·title·details를 한 덩어리로 붙여 이름을 찾는다.
     news = defaultdict(list)
+    said = defaultdict(list)          # brand → [(붙인글, 날짜, 제목)]
     try:
-        for b, d, t in session.execute(text(f"""
-            SELECT brand, published_date::date, title
+        for b, d, t, pn, dt_ in session.execute(text(f"""
+            SELECT brand, published_date::date, title,
+                   COALESCE(product_name, ''), COALESCE(details, '')
             FROM {DB_SCHEMA}.news_articles
             WHERE activity_type = '신제품_런칭'
               AND (brand_focus IN ('primary', 'secondary') OR brand_focus IS NULL)
@@ -3988,8 +4031,16 @@ def get_field_landscape(session: Session, days: int = 60) -> dict:
         """), {"d": days}).fetchall():
             if len(news[b]) < 2:
                 news[b].append({"date": d.isoformat(), "title": t or ""})
+            said[b].append((_fl_norm("%s %s %s" % (pn, t, dt_)),
+                            d.isoformat(), t or ""))
     except Exception as e:
         logger.warning("분야 판세: 신제품 기사 조회 실패 — %s", e)
+
+    konames = {}
+    for b in {r[0] for r in items}:
+        v = BRAND_KO_NAMES.get(b)
+        v = v if isinstance(v, list) else ([v] if v else [])
+        konames[b] = sorted([k for k in ([b] + list(v)) if k], key=len, reverse=True)
 
     marks = defaultdict(list)
     try:
@@ -4009,22 +4060,45 @@ def get_field_landscape(session: Session, days: int = 60) -> dict:
     # ── 브랜드별로 묶고 색상 변형을 제품 하나로 ───────────────────────────
     # 식약처는 색조 하나하나를 따로 신고한다. 티르티르 쿠션 한 제품이 37건으로
     # 잡히므로 그대로 세면 색상 많은 브랜드가 항상 1등이 된다.
+    # 🔴 묶음 키는 **제품키 하나**다. 전에는 (분야, 제품키)였는데, 같은 제품의
+    # 변형 중 일부만 SPF가 적혀 있으면 분야가 갈려 한 제품이 둘로 셌다
+    # (실측: '아누아글로우밤'이 두 줄). 제품은 우리 분류와 상관없이 한 제품이다.
+    # 분야는 묶은 뒤에 정한다 — 변형 중 하나라도 SPF가 있으면 자외선차단이다.
     per = defaultdict(dict)
     for b, nm, pk, rd, spf, pa in items:
-        cat = _fl_cat(nm, spf)
-        key = (cat, pk or nm)
+        key = pk or nm
         cur = per[b].get(key)
         if cur:
             cur["shades"] += 1
             cur["date"] = min(cur["date"], rd.isoformat())
+            cur["spf"] = cur["spf"] or spf          # 규격은 적힌 쪽이 이긴다
+            cur["pa"] = cur["pa"] or pa
             continue
-        per[b][key] = {"cat": cat, "name": pk or nm, "raw": nm,
-                       "date": rd.isoformat(), "spf": spf, "pa": pa, "shades": 1}
+        per[b][key] = {"name": key, "raw": nm, "date": rd.isoformat(),
+                       "spf": spf, "pa": pa, "shades": 1}
+    for seen in per.values():
+        for p in seen.values():
+            # 분류는 깎기 전 원본 이름으로 한다 — 제품키는 꼬리를 떼면서
+            # 분류 키워드까지 떼어낼 수 있다.
+            p["cat"] = _fl_cat(p["raw"], p["spf"])
 
     today = datetime.utcnow().date()
     rows = []
     for b, seen in per.items():
         prods = sorted(seen.values(), key=lambda p: p["date"], reverse=True)
+        # ── 제품마다 '이 제품을 이름으로 말한 기사가 있나' ──────────────
+        for p in prods:
+            c = _fl_core(b, p["name"], konames)
+            if len(c) < _FL_CORE_MIN:
+                # 고유 부분이 너무 짧으면 아무 기사에나 걸린다. 모른다고 적는다.
+                p["told"] = None
+                continue
+            p["told"] = False
+            for blob, d, t in said.get(b) or []:
+                if c in blob:
+                    p["told"] = True
+                    p["told_on"], p["told_t"] = d, t
+                    break
         stage = ("판매 중" if b in sold else
                  "발표함" if news.get(b) else "발표 전")
         dates = [p["date"] for p in prods]
@@ -4037,6 +4111,9 @@ def get_field_landscape(session: Session, days: int = 60) -> dict:
             "ko": ko(b), "en": b, "stage": stage, "last": last,
             "days": (today - datetime.fromisoformat(last).date()).days,
             "mfds_n": sum(p["shades"] for p in prods),
+            "n_prod": len(prods),
+            "n_untold": sum(1 for p in prods if p.get("told") is False),
+            "n_news": len(said.get(b) or []),      # 화면이 '기사 N건인데도' 라고 쓸 때 쓴다
             "g": cs.most_common(1)[0][0] if cs else "기타",
             "prods": prods, "marks": marks.get(b, []), "news": news.get(b, []),
         })

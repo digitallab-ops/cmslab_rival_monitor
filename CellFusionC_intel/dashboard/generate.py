@@ -1197,7 +1197,8 @@ _FIELD_LANDSCAPE_CSS = """
 .fl-fb .fl-s1{background:color-mix(in srgb,var(--warning) 36%,var(--surface-3))}
 .fl-fb .fl-s2{background:var(--surface-3);border:1px solid var(--border)}
 .fl-fm{grid-column:2;grid-row:2;align-self:center;font-size:11px;color:var(--text-muted);
-  white-space:nowrap;padding-left:4px}
+  white-space:nowrap;padding-left:4px;display:flex;flex-direction:column;
+  align-items:flex-end;gap:1px;line-height:1.35}
 .fl-fm b{font-family:var(--mono);font-size:12.5px;color:var(--warning);font-weight:600}
 .fl-fc{grid-column:1 / -1;display:flex;flex-wrap:wrap;align-items:stretch;gap:5px;margin-top:9px}
 .fl-tag{font-family:var(--mono);font-size:9.5px;letter-spacing:.05em;padding:1px 6px;
@@ -1252,15 +1253,21 @@ _FIELD_LANDSCAPE_CSS = """
 .fl-fasts{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px}
 .fl-fast{background:var(--surface-1);border:1px solid var(--border);
   border-left:2.5px solid var(--warning);border-radius:8px;padding:13px 15px}
-.fl-fast h5{margin:0;font-size:14.5px;font-weight:650;color:var(--text-primary)}
-.fl-fast h5 em{font-style:normal;font-size:11px;color:var(--text-muted);font-weight:400;
-  margin-left:8px}
+.fl-fast h5{margin:0;font-size:14.5px;font-weight:650;color:var(--text-primary);
+  display:flex;align-items:baseline;gap:7px}
+.fl-fast h5 em{font-style:normal;font-size:11px;color:var(--text-muted);font-weight:400}
+.fl-fast h5 b{margin-left:auto;font-family:var(--mono);font-size:12.5px;
+  color:var(--warning);font-weight:650}
 .fl-fast p{margin:2px 0 6px;font-family:var(--mono);font-size:10px;color:var(--text-muted)}
 .fl-fast ul{list-style:none;margin:0;padding:0}
 .fl-fast li{padding:6px 0;border-top:1px solid var(--border);font-size:12px;line-height:1.5;
-  color:var(--text-secondary)}
+  color:var(--text-secondary);display:flex;align-items:baseline;gap:7px;min-width:0}
 .fl-fast li em{font-style:normal;font-family:var(--mono);font-size:10px;color:var(--warning);
-  margin-left:7px}
+  white-space:nowrap}
+.fl-fast .fl-pd{font-family:var(--mono);font-size:10px;color:var(--text-muted);
+  white-space:nowrap;flex:none}
+.fl-fast .fl-pn{flex:1;min-width:0;word-break:break-all}
+.fl-fast li.fl-more{color:var(--text-muted);font-size:11px;justify-content:center}
 
 /* ③ 해외 커버리지 */
 .fl-cov{display:flex;flex-direction:column;gap:1px;background:var(--gridline);
@@ -1357,6 +1364,11 @@ _FIELD_LANDSCAPE_CSS = """
 .fl-evt .fl-s{font-family:var(--mono);font-size:10px;color:var(--text-muted);
   white-space:nowrap;width:48px}
 .fl-evt em{font-style:normal;font-family:var(--mono);color:var(--warning);font-size:10px}
+/* 제품 단위 표시 — 금색의 뜻은 화면 어디서나 '아직 안 알려짐' 하나다 */
+.fl-u{font-style:normal;font-weight:650;font-size:9.5px;color:var(--warning);
+  margin-left:7px;white-space:nowrap}
+.fl-q{font-size:9.5px;color:var(--text-muted);margin-left:7px;white-space:nowrap}
+.fl-brow .fl-ev .fl-u{margin-left:5px;font-weight:600}
 
 .fl-foot{margin-top:20px;padding-top:14px;border-top:1px solid var(--border);
   color:var(--text-muted);font-size:11.5px;line-height:1.75}
@@ -1381,12 +1393,20 @@ _FIELD_LANDSCAPE_CSS = """
 """
 
 
-def _fl_eun(w: str) -> str:
-    """받침이 있으면 '은', 없으면 '는'. 분야 이름이 바뀌어도 조사가 안 틀리게."""
+def _fl_josa(w: str, pair: tuple = ("은", "는")) -> str:
+    """받침에 맞는 조사. 분야 이름이 바뀌어도 '마스크·패치이'가 안 되게.
+
+    pair는 (받침 있을 때, 없을 때) — ('은','는') ('이','가') ('을','를').
+    한글이 아닌 글자로 끝나면(영문·기호) 판단을 못 하므로 받침 있는 쪽을 쓴다.
+    """
     c = (w or " ").strip()[-1:]
     if not c or not ("가" <= c <= "힣"):
-        return "은"
-    return "는" if (ord(c) - 0xAC00) % 28 == 0 else "은"
+        return pair[0]
+    return pair[1] if (ord(c) - 0xAC00) % 28 == 0 else pair[0]
+
+
+def _fl_eun(w: str) -> str:
+    return _fl_josa(w, ("은", "는"))
 
 
 def _fl_spec(spf: str, pa: str, shades: int = 1) -> str:
@@ -1449,8 +1469,25 @@ def _render_field_landscape(fl: dict) -> str:
 
     nmax = max(f["n"] for f in fields)      # 막대 길이 기준 — 칸마다 다르면 비교 불가
     top = fields[0]
-    pre_all = [r for f in fields for r in f["pre"]]
-    pre_names = {r["ko"] for r in pre_all}
+
+    # ── 제품 단위: 아직 기사에 이름이 안 나온 제품 ────────────────────────
+    # 브랜드 단계('발표 전')와 **다른 축**이다. 브랜드가 A제품 보도자료를 내면
+    # 아직 아무도 모르는 B제품까지 '발표함'이 된다. 실측으로 브랜드 단계
+    # '발표 전'은 0곳인데 안 알려진 제품은 100개였다. 숨어 있던 쪽이 이쪽이다.
+    untold = []
+    for r in rows:
+        ps = sorted((p for p in r["prods"] if p.get("told") is False),
+                    key=lambda p: p["date"], reverse=True)
+        if ps:
+            untold.append((r, ps))
+    # 최근에 신고한 브랜드가 먼저. 같은 날이면 많이 쌓인 쪽이 먼저.
+    untold.sort(key=lambda x: (x[1][0]["date"], len(x[1])), reverse=True)
+    n_untold = sum(len(ps) for _r, ps in untold)
+    n_unknown = sum(1 for r in rows for p in r["prods"] if p.get("told") is None)
+    untold_keys = {(r["ko"], p["name"]) for r, ps in untold for p in ps}
+    untold_by_field = Counter()
+    for r, ps in untold:
+        untold_by_field[r.get("g") or "기타"] += len(ps)
     # 규모가 있으면서 가장 조용한 칸. 2곳짜리 칸은 비교 대상이 못 된다(1/2도 50%다).
     cold = min((f for f in fields if f["n"] >= 4),
                key=lambda f: (f["open"] / f["n"], -f["n"]), default=None)
@@ -1468,7 +1505,9 @@ def _render_field_landscape(fl: dict) -> str:
                 week.append({"date": p["date"], "ko": r["ko"], "g": r.get("g") or "",
                              "name": p["name"], "spf": p.get("spf", ""),
                              "pa": p.get("pa", ""), "shades": p.get("shades", 1),
-                             "pre": r["ko"] in pre_names})
+                             # 금색 줄은 '이 제품이 아직 기사에 안 나왔다'는 뜻이다.
+                             # 화면 어디서나 금색의 뜻을 하나로 맞춘다.
+                             "pre": p.get("told") is False})
     week.sort(key=lambda x: (x["date"], x["ko"]), reverse=True)
     wk_by = Counter(w["g"] for w in week)
     wk_top = wk_by.most_common(1)[0] if wk_by else ("", 0)
@@ -1506,12 +1545,13 @@ def _render_field_landscape(fl: dict) -> str:
 
     kpi = [("경쟁사", "%d곳" % nb, "%d개 분야로 나뉩니다" % len(fields), ""),
            ("최근 7일 신고", "%d건" % len(week),
-            ("%s이 %d건으로 가장 많습니다" % (wk_top[0], wk_top[1])) if wk_top[1]
-            else "이번 주는 새 신고가 없습니다", ""),
-           ("발표 전", "%d곳" % len(pre_all),
-            "신고는 끝났는데 기사가 없습니다" if pre_all
-            else "지금은 없습니다 — 신고된 곳이 모두 기사나 랭킹까지 갔습니다",
-            "fl-hot" if pre_all else ""),
+            ("%s%s %d건으로 가장 많습니다"
+             % (wk_top[0], _fl_josa(wk_top[0], ("이", "가")), wk_top[1]))
+            if wk_top[1] else "이번 주는 새 신고가 없습니다", ""),
+           ("안 알려진 제품", "%d개" % n_untold,
+            ("%d곳에 걸쳐 있습니다" % len(untold)) if untold
+            else "지금은 없습니다 — 신고된 제품이 모두 기사에 나왔습니다",
+            "fl-hot" if untold else ""),
            ("미국 상표 %d년" % asof.year, "%d건" % cur_us,
             "역대 최다입니다" if peak else "직전 해 %d건" % us_year[str(asof.year - 1)], "")]
     kpis = "".join(
@@ -1535,9 +1575,11 @@ def _render_field_landscape(fl: dict) -> str:
         bars.append(
             '<div class="fl-fr"><div class="fl-fh"><b>%s</b>%s'
             '<u>%d<small>곳</small></u></div><div class="fl-fb">%s</div>'
-            '<div class="fl-fm">아직 안 파는 곳 <b>%d</b></div>'
+            '<div class="fl-fm">아직 안 파는 곳 <b>%d</b>'
+            '<span>안 알려진 제품 <b>%d</b></span></div>'
             '<div class="fl-fc">%s</div></div>'
-            % (_esc(f["cat"]), tag, f["n"], segs, f["open"], chips(f)))
+            % (_esc(f["cat"]), tag, f["n"], segs, f["open"],
+               untold_by_field.get(f["cat"], 0), chips(f)))
 
     _DOW = "월화수목금토일"
     wk_rows, _cur = [], None
@@ -1557,15 +1599,29 @@ def _render_field_landscape(fl: dict) -> str:
     if not wk_rows:
         wk_rows.append('<li class="fl-dh"><span>최근 7일 신고 없음</span></li>')
 
+    # ② 카드 — 브랜드 하나가 카드 하나다. 제품이 100개쯤 되므로 브랜드로
+    # 묶지 않으면 그냥 긴 목록이 된다. 카드마다 6개까지만 펴고 나머지는 센다.
+    _SHOW = 6
     fast = []
-    for r in pre_all:
-        items = "".join(
-            '<li>%s<em>%s</em></li>' % (_esc(p["name"]), _esc(_fl_spec(p.get("spf"), p.get("pa"))))
-            for p in sorted(r["prods"], key=lambda p: p["date"], reverse=True)[:4])
-        fast.append('<div class="fl-fast"><h5>%s<em>%s</em></h5>'
-                    '<p>식약처 신고 %d건 · 가장 최근 %s</p><ul>%s</ul></div>'
-                    % (_esc(r["ko"]), _esc(r.get("g") or ""), r.get("mfds_n", 0),
-                       _esc(r["last"]), items))
+    for r, ps in untold:
+        li = []
+        for p in ps[:_SHOW]:
+            sp = _fl_spec(p.get("spf"), p.get("pa"), p.get("shades", 1))
+            li.append('<li><span class="fl-pd">%s</span>'
+                      '<span class="fl-pn">%s</span>%s</li>'
+                      % (_esc(p["date"][5:].replace("-", "/")), _esc(p["name"]),
+                         ('<em>%s</em>' % _esc(sp)) if sp else ""))
+        if len(ps) > _SHOW:
+            li.append('<li class="fl-more">외 %d개 — 전체는 아래 표에</li>'
+                      % (len(ps) - _SHOW))
+        # '12개 중 12개'는 읽는 사람을 멈춰 세운다. 전부면 전부라고 쓴다.
+        npd = r.get("n_prod", len(r["prods"]))
+        scope = ("신고한 제품 전부" if len(ps) >= npd else "신고한 제품 %d개 중" % npd)
+        fast.append(
+            '<div class="fl-fast"><h5>%s<em>%s</em><b>%d개</b></h5>'
+            '<p>가장 최근 신고 %s · %s</p><ul>%s</ul></div>'
+            % (_esc(r["ko"]), _esc(r.get("g") or ""), len(ps),
+               _esc(ps[0]["date"]), scope, "".join(li)))
 
     cov_spec = [
         ("미국", "fl-ok", 100 if us_n else 0, "%d건" % us_n, "%d곳" % len(us),
@@ -1604,11 +1660,16 @@ def _render_field_landscape(fl: dict) -> str:
     trows = []
     for r in sorted(rows, key=lambda r: (order.get(r["stage"], 0), r.get("days", 0))):
         ev = []
-        for p in sorted(r["prods"], key=lambda p: p["date"], reverse=True)[:3]:
+        # 전체 표는 '외 N개'의 행선지다. 신고는 전부 싣고, 안 알려진 건 표시한다.
+        for p in sorted(r["prods"], key=lambda p: p["date"], reverse=True):
+            mark = ('<b class="fl-u">안 알려짐</b>' if p.get("told") is False
+                    else ('<span class="fl-q">판정 불가</span>'
+                          if p.get("told") is None else ""))
             ev.append('<tr><td class="fl-d">%s</td><td class="fl-s">신고</td>'
-                      '<td>%s<em>%s</em></td></tr>'
+                      '<td>%s<em>%s</em>%s</td></tr>'
                       % (_esc(p["date"]), _esc(p["name"]),
-                         _esc(_fl_spec(p.get("spf"), p.get("pa")))))
+                         _esc(_fl_spec(p.get("spf"), p.get("pa"), p.get("shades", 1))),
+                         mark))
         for m in (r.get("marks") or [])[:2]:
             ev.append('<tr><td class="fl-d">%s</td><td class="fl-s">%s상표</td>'
                       '<td>%s</td></tr>'
@@ -1617,14 +1678,17 @@ def _render_field_landscape(fl: dict) -> str:
             ev.append('<tr><td class="fl-d">%s</td><td class="fl-s">기사</td>'
                       '<td>%s</td></tr>' % (_esc(n["date"]), _esc(n["title"][:74])))
         nev = len(r["prods"]) + len(r.get("marks") or []) + len(r.get("news") or [])
+        nu = r.get("n_untold", 0)
+        utag = ('<i class="fl-u">· 안 알려진 제품 %d</i>' % nu) if nu else ""
         trows.append(
             '<details class="fl-brow"><summary><b class="fl-bn">%s</b>'
             '<span class="fl-f">%s</span><span class="fl-sg %s">%s</span>'
-            '<span class="fl-ev">근거 %d</span><time class="fl-dt">%s</time></summary>'
+            '<span class="fl-ev">근거 %d%s</span>'
+            '<time class="fl-dt">%s</time></summary>'
             '<table class="fl-evt"><tbody>%s</tbody></table></details>'
             % (_esc(r["ko"]), _esc(r.get("g") or ""),
                {"판매 중": "fl-x2", "발표함": "fl-x1"}.get(r["stage"], "fl-x0"),
-               _esc(r["stage"]), nev, _esc(r["last"]), "".join(ev)))
+               _esc(r["stage"]), nev, utag, _esc(r["last"]), "".join(ev)))
 
     # 자외선차단은 늘 있는 게 아니다 — 없으면 그 각주만 뺀다.
     uv = next((f for f in fields if f["cat"] == "자외선차단"), None)
@@ -1637,6 +1701,24 @@ def _render_field_landscape(fl: dict) -> str:
                        '자외선차단으로 넣습니다. 이름만 보면 밤·기타인데 SPF50+로 신고된 '
                        '제품이 있기 때문입니다. 신고된 자외선차단 제품 %d개 중 '
                        '%d개가 SPF50+입니다.</p>' % (len(uv_items), uv50))
+
+    # 본문에 쓸 예시는 **고르는 게 아니라 계산한다.** 기사가 가장 많이 났는데도
+    # 신고 제품이 하나도 기사에 안 나온 브랜드 — 그게 이 섹션이 필요한 이유다.
+    _eg = ""
+    _cand = [(r, ps) for r, ps in untold
+             if r.get("n_news", 0) >= 5 and len(ps) == r.get("n_prod", 0)]
+    if _cand:
+        _r, _ps = max(_cand, key=lambda x: x[0].get("n_news", 0))
+        _eg = (' 실제로 <b>%s</b>는 최근 %d일 신제품 기사가 <b>%d건</b>이나 났는데, '
+               '식약처에 신고한 제품 %d개는 <b>하나도</b> 그 기사에 안 나옵니다.'
+               % (_esc(_r["ko"]), win, _r["n_news"], len(_ps)))
+
+    # 판정을 못 한 제품이 있으면 숨기지 않고 적는다. 안 보이면 없는 것이나 같다.
+    _unknown_note = ""
+    if n_unknown:
+        _unknown_note = ('<p class="fl-note">제품 <b>%d개</b>는 이름에서 브랜드를 뺀 '
+                         '고유 부분이 너무 짧아(4자 미만) <b>판정하지 않았습니다.</b> '
+                         '위 숫자에 안 들어 있습니다.</p>' % n_unknown)
 
     cold_line = ""
     if cold is not None and cold is not top:
@@ -1670,15 +1752,18 @@ def _render_field_landscape(fl: dict) -> str:
     <p class="fl-rng">{wk_from.strftime('%m/%d')} – {asof.strftime('%m/%d')} · 식약처 신고</p>
     <p class="fl-cnt"><b>{len(week)}</b>건이 새로 신고됐습니다.</p>
     <ul>{"".join(wk_rows)}</ul>
-    <p class="fl-lgd"><i></i>금색 줄 = 아직 기사가 안 난 브랜드 ·
-       제품 이름 전체는 아래 표에</p>
+    <p class="fl-lgd"><i></i>금색 줄 = 아직 기사에 이름이 안 나온 제품 ·
+       전체 이름은 아래 표에</p>
   </aside>
 </div>
 
-<h4 class="fl-h4"><i>2</i>누가 먼저 움직이나<em>식약처 문서에는 있고, 기사에는 없습니다</em></h4>
-<p class="fl-note">위 막대에서 <b>진한 노란 칩</b>, 옆 패널에서 <b>금색 줄</b>입니다.
-   제품 이름과 규격이 식약처 문서에 이미 적혀 있는데 보도자료는 아직 안 나왔습니다.</p>
-<div class="fl-fasts">{"".join(fast) or '<p class="fl-note">지금은 없습니다 — 신고만 된 브랜드가 모두 기사나 랭킹까지 갔습니다.</p>'}</div>
+<h4 class="fl-h4"><i>2</i>아직 안 알려진 제품<em>제품 {n_untold}개 · 브랜드 {len(untold)}곳</em></h4>
+<p class="fl-note">식약처 문서에는 <b>제품 이름과 규격이 이미 적혀 있는데</b>, 그 제품을
+   이름으로 언급한 기사가 아직 없는 것들입니다. 옆 패널의 <b>금색 줄</b>과 같은 뜻입니다.
+   <b>브랜드 단위로 보면 안 보입니다</b> — 한 브랜드가 A제품 보도자료를 내면 아직
+   아무도 모르는 B제품까지 '발표함'으로 묶이기 때문입니다.{_eg}</p>
+<div class="fl-fasts">{"".join(fast) or '<p class="fl-note">지금은 없습니다 — 신고된 제품이 모두 기사에 이름이 나왔습니다.</p>'}</div>
+{_unknown_note}
 
 <h4 class="fl-h4"><i>3</i>해외는 어디로 가나<em>상표 출원 · 경쟁사 {nb}곳 기준</em></h4>
 <p class="fl-note">나라마다 <b>볼 수 있는 정도가 다릅니다.</b> 그래서 건수만 적지 않고

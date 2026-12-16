@@ -145,7 +145,7 @@ Get-Content CellFusionC_intel\logs\scheduler.log -Tail 20
 | `nice_financials` · `nice_company_brands` | NICE BizLine 재무(46,719행·7,222개사, 비상장 포함) + 브랜드 매칭 |
 | `consensus_financials` | 네이버 증권 확정·추정 실적. `is_estimate`로 구분 |
 | `trademark_filings` | KIPRIS 해외상표(US·JP). `is_own`=자사 출원, `mark_match`=출원인 없어 상표명으로 추정 |
-| `mfds_items` | 식약처 보고품목. `product_key`=색상·호수 뗀 제품 단위, `matched_on`=제품명에서 걸린 브랜드 표기. `item_key`=**API에 품목 ID가 없어** 제품명+신고일+업체번호로 만든 자연키 해시 |
+| `mfds_items` | 식약처 보고품목. `product_key`=색상·호수 뗀 제품 단위(꼬리 길이 제한+최소 6자 — 안 묶으면 '센텔리안24…'가 '센텔리안'이 돼 35개 제품이 1개로 뭉친다), `matched_on`=제품명에서 걸린 브랜드 표기. `item_key`=**API에 품목 ID가 없어** 제품명+신고일+업체번호로 만든 자연키 해시 |
 | `retail_rankings` | 아마존 9개국 제품 랭킹(일별) |
 | `oliveyoung_rankings` · `oliveyoung_reviews` | 올리브영 카테고리별 Top20 + 리뷰 감성 |
 | `social_metrics` · `youtube_lang` | 유튜브 버즈(브랜드 합계) + **언어권별** 조회수·대표영상 |
