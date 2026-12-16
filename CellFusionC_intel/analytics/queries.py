@@ -5,7 +5,7 @@
 """
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 from sqlalchemy import text
@@ -3875,3 +3875,211 @@ def brand_segments(session) -> dict:
         logger.warning("브랜드 사업구분 조회 실패(스킨케어로 간주): %s", e)
         return {}
     return {r[0]: (r[1] or "skincare") for r in rows}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 분야 판세 (경쟁사 탭) — "지금 어디가 붐비나"
+# ══════════════════════════════════════════════════════════════════════════
+# 목업(scratchpad gen7.py)에서 옮겨온 집계다. 목업은 mfds_cache.json을 읽었지만
+# 여기서는 rival_intel.mfds_items를 본다. 분류 규칙·색상 묶기는 목업과 같다.
+
+# 순서가 규칙이다 — 메이크업이 먼저. '듀세럼리퀴드블러쉬'는 세럼이 아니라 블러쉬다.
+_FL_CATS = [
+    ("메이크업", ("블러쉬", "블러셔", "쿠션", "파운데이션", "팩트", "컨실러", "컴팩트",
+                "립", "틴트", "글로스", "마스카라", "섀도", "아이라이너", "브로우",
+                "하이라이터", "셰이딩", "치크")),
+    ("패치", ("패치",)),
+    ("마스크팩", ("마스크", "시트팩")),
+    ("세럼·앰플", ("세럼", "앰플", "에센스")),
+    ("크림·로션", ("크림", "로션")),
+    ("토너·패드", ("토너", "패드", "스킨")),
+    ("클렌징", ("클렌징", "클렌저", "폼")),
+    ("헤어·바디", ("샴푸", "트리트먼트", "헤어", "바디", "핸드")),
+]
+
+# 7개로 쪼개면 2곳짜리 칸이 셋이라 잘게 부서진다. 소비자가 같은 자리에서
+# 고르는 것끼리 묶는다 — 마스크팩·패치는 붙이는 것, 토너·크림·클렌징은 바르는 기초.
+_FL_GROUP = {
+    "자외선차단": "자외선차단",
+    "세럼·앰플": "세럼·앰플",
+    "마스크팩": "마스크·패치", "패치": "마스크·패치",
+    "크림·로션": "토너·크림", "토너·패드": "토너·크림", "클렌징": "토너·크림",
+    "메이크업": "메이크업",
+    "헤어·바디": "기타", "기타": "기타",
+}
+
+
+def _fl_cat(name: str, spf: str) -> str:
+    """제품 하나의 분야. **SPF 값이 있으면 이름과 무관하게 자외선차단이다.**
+
+    추측이 아니라 신고된 규격이다. 닥터자르트 '프리미엄뷰티밤'과 닥터지
+    '브라이트닝업선'은 이름만 보면 밤·기타지만 SPF50+로 신고돼 있다.
+    이름 키워드보다 신고 규격이 먼저다.
+    """
+    if (spf or "").strip():
+        return "자외선차단"
+    n = (name or "").replace(" ", "")
+    for cat, kws in _FL_CATS:
+        if any(k in n for k in kws):
+            return cat
+    return "기타"
+
+
+def get_field_landscape(session: Session, days: int = 60) -> dict:
+    """경쟁사가 어느 분야에 몰려 있고 어디까지 와 있는가.
+
+    단계는 **코드가** 판정한다(문장이 아니라 규칙):
+      판매 중  리테일 랭킹 최신 캡처에 잡힘
+      발표함   최근 days일 신제품 기사가 있음
+      발표 전  식약처 신고만 있고 기사도 랭킹도 없음  ← 가장 이른 신호
+
+    반환 {asof, n_brands, days, rows[], intl{}}. rows 하나가 브랜드 하나다.
+
+    🔴 mfds_items가 비면 이 섹션은 의미가 없으므로 빈 dict를 돌려준다.
+    '0곳이 붐빈다'고 그리는 것보다 안 그리는 게 낫다.
+    """
+    try:
+        from config.brands import BRAND_KO_NAMES
+    except Exception:
+        BRAND_KO_NAMES = {}
+
+    def ko(b):
+        v = BRAND_KO_NAMES.get(b)
+        if isinstance(v, list) and v:
+            return v[0]
+        return v or b
+
+    try:
+        items = session.execute(text(f"""
+            SELECT brand, item_name, product_key, report_date,
+                   COALESCE(spf, ''), COALESCE(pa, '')
+            FROM {DB_SCHEMA}.mfds_items
+            WHERE report_date IS NOT NULL
+              AND report_date >= CURRENT_DATE - make_interval(days => :d)
+            ORDER BY report_date DESC
+        """), {"d": days}).fetchall()
+    except Exception as e:
+        logger.warning("분야 판세: 식약처 품목 조회 실패 — %s", e)
+        return {}
+    if not items:
+        logger.info("분야 판세: 최근 %d일 식약처 신고 0건 — 섹션 생략", days)
+        return {}
+
+    # ── 단계 판정 재료 ────────────────────────────────────────────────────
+    try:
+        sold = {r[0] for r in session.execute(text(f"""
+            SELECT DISTINCT brand FROM {DB_SCHEMA}.retail_rankings
+            WHERE capture_date = (SELECT MAX(capture_date)
+                                  FROM {DB_SCHEMA}.retail_rankings)
+        """)).fetchall()}
+    except Exception as e:
+        logger.warning("분야 판세: 리테일 랭킹 조회 실패 — %s", e)
+        sold = set()
+
+    news = defaultdict(list)
+    try:
+        for b, d, t in session.execute(text(f"""
+            SELECT brand, published_date::date, title
+            FROM {DB_SCHEMA}.news_articles
+            WHERE activity_type = '신제품_런칭'
+              AND (brand_focus IN ('primary', 'secondary') OR brand_focus IS NULL)
+              AND published_date >= CURRENT_DATE - make_interval(days => :d)
+            ORDER BY published_date DESC
+        """), {"d": days}).fetchall():
+            if len(news[b]) < 2:
+                news[b].append({"date": d.isoformat(), "title": t or ""})
+    except Exception as e:
+        logger.warning("분야 판세: 신제품 기사 조회 실패 — %s", e)
+
+    marks = defaultdict(list)
+    try:
+        for b, cc, mk, d in session.execute(text(f"""
+            SELECT brand, country, mark_name, COALESCE(app_date, reg_date) AS d
+            FROM {DB_SCHEMA}.trademark_filings
+            WHERE is_own AND is_cosmetic AND country <> 'KR'
+              AND COALESCE(app_date, reg_date) IS NOT NULL
+            ORDER BY d DESC
+        """)).fetchall():
+            if len(marks[b]) < 4:
+                marks[b].append({"country": cc, "mark": mk or "",
+                                 "date": d.isoformat()})
+    except Exception as e:
+        logger.warning("분야 판세: 해외 상표 조회 실패 — %s", e)
+
+    # ── 브랜드별로 묶고 색상 변형을 제품 하나로 ───────────────────────────
+    # 식약처는 색조 하나하나를 따로 신고한다. 티르티르 쿠션 한 제품이 37건으로
+    # 잡히므로 그대로 세면 색상 많은 브랜드가 항상 1등이 된다.
+    per = defaultdict(dict)
+    for b, nm, pk, rd, spf, pa in items:
+        cat = _fl_cat(nm, spf)
+        key = (cat, pk or nm)
+        cur = per[b].get(key)
+        if cur:
+            cur["shades"] += 1
+            cur["date"] = min(cur["date"], rd.isoformat())
+            continue
+        per[b][key] = {"cat": cat, "name": pk or nm, "raw": nm,
+                       "date": rd.isoformat(), "spf": spf, "pa": pa, "shades": 1}
+
+    today = datetime.utcnow().date()
+    rows = []
+    for b, seen in per.items():
+        prods = sorted(seen.values(), key=lambda p: p["date"], reverse=True)
+        stage = ("판매 중" if b in sold else
+                 "발표함" if news.get(b) else "발표 전")
+        dates = [p["date"] for p in prods]
+        dates += [n["date"] for n in news.get(b, [])]
+        dates += [m["date"] for m in marks.get(b, [])]
+        last = max(dates)
+        cs = Counter(_FL_GROUP.get(p["cat"], "기타") for p in prods)
+        cs.pop("기타", None)
+        rows.append({
+            "ko": ko(b), "en": b, "stage": stage, "last": last,
+            "days": (today - datetime.fromisoformat(last).date()).days,
+            "mfds_n": sum(p["shades"] for p in prods),
+            "g": cs.most_common(1)[0][0] if cs else "기타",
+            "prods": prods, "marks": marks.get(b, []), "news": news.get(b, []),
+        })
+    rows.sort(key=lambda r: r["last"], reverse=True)
+
+    return {"asof": today.isoformat(), "n_brands": len(rows), "days": days,
+            "rows": rows,
+            "intl": _fl_intl(session, {r["en"]: r["ko"] for r in rows})}
+
+
+def _fl_intl(session: Session, en2ko: dict) -> dict:
+    """해외 상표 커버리지 — 나라마다 '얼마나 보고 있는지'가 다르다.
+
+    🔴 0건과 '안 봤다'는 다르다. KIPRIS 해외상표 API는 미국·일본만 준다.
+    유럽·중국·동남아는 **수집 경로가 아예 없어서** 0건이 아니라 미수집이다.
+    예전 화면이 '일본·중국·유럽·동남아 모두 0건'이라고 적었던 적이 있는데
+    그건 거짓말이었다. 건수와 같이 '봤는지'를 적어야 한다.
+    """
+    out = {"us": {}, "jp": {}, "raw": {}, "blank": {}, "fetched": ""}
+    try:
+        for b, cc, mk, d, est in session.execute(text(f"""
+            SELECT brand, country, mark_name, COALESCE(app_date, reg_date) AS d,
+                   COALESCE(mark_match, FALSE)
+            FROM {DB_SCHEMA}.trademark_filings
+            WHERE is_own AND is_cosmetic AND country <> 'KR'
+              AND COALESCE(app_date, reg_date) IS NOT NULL
+        """)).fetchall():
+            k = (cc or "").lower()
+            if k not in ("us", "jp") or b not in en2ko:
+                continue
+            out[k].setdefault(en2ko[b], []).append(
+                [mk or "", d.isoformat(), bool(est)])
+        out["raw"] = {cc: n for cc, n in session.execute(text(f"""
+            SELECT country, COUNT(*) FROM {DB_SCHEMA}.trademark_filings
+            WHERE country <> 'KR' GROUP BY 1""")).fetchall()}
+        out["blank"] = {cc: n for cc, n in session.execute(text(f"""
+            SELECT country, COUNT(*) FROM {DB_SCHEMA}.trademark_filings
+            WHERE country <> 'KR' AND COALESCE(applicant, '') = ''
+            GROUP BY 1""")).fetchall()}
+        f = session.execute(text(
+            f"SELECT MAX(fetched_at)::date "
+            f"FROM {DB_SCHEMA}.trademark_filings")).scalar()
+        out["fetched"] = str(f or "")
+    except Exception as e:
+        logger.warning("분야 판세: 해외 상표 커버리지 조회 실패 — %s", e)
+    return out

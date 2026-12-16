@@ -7,10 +7,19 @@
 자격증명: .env DATA_GO_KR_KEY (공공데이터포털 serviceKey).
 엔드포인트: apis.data.go.kr/1471000/FtnltCosmRptPrdlstInfoService01/getRptPrdlstInq01
 
-한계 — 이 API는 세 가지가 불편하다. 전부 실측으로 확인했다.
+한계 — 이 API는 네 가지가 불편하다. 전부 실측으로 확인했다.
   ① **기간 필터가 없다.** 날짜로 좁혀 달라고 할 수가 없어서 페이지를 받아 걸러야 한다.
   ② **신고일 오름차순이다.** 그래서 **끝 페이지부터 거꾸로** 받아야 최신분이 먼저 온다.
   ③ **entp_name 필터가 안 먹는다.** 회사명을 넣어도 전량이 온다 — 받아서 우리가 거른다.
+  ④ 🔴 **품목 고유 ID가 없다.** 아래 24개가 응답 필드 전부다(2026-12-16 실측,
+     마지막 페이지 330건의 키 합집합 — 건마다 다르지 않고 고정이다):
+       ITEM_NAME REPORT_FLAG_CODE REPORT_FLAG_NAME MANUF_NAME MANUF_COUNTRY_CODE
+       MANUF_COUNTRY_NAME MANUF_PLACE COSMETIC_STD_CODE COSMETIC_STD_NAME
+       ENTP_NAME ENTP_SEQ REPORT_DATE CANCEL_REQ_DATE CANCEL_APPROVAL_DATE
+       CANCEL_APPROVAL_YN ETHANOL_OVER_YN EE_CODE EE_NAME SPF PA
+       USAGE_DOSAGE EE_DOC_DATA NB_DOC_DATA BIZRNO
+     COSMETIC_REPORT_SEQ·ITEM_SEQ·REPORT_SEQ·WATER_PROOFING_NAME은 **없다**.
+     식별자는 _item_key()가 자연키로 만든다 — 그 함수 주석에 사고 경위가 있다.
 
 회사 매칭만으로는 브랜드를 못 가린다. 아모레퍼시픽 1,716건이 에스트라와 메이크온
 양쪽에 통째로 붙었다(실측). 대기업·ODM 한 곳이 여러 브랜드를 만들기 때문이다.
@@ -20,6 +29,7 @@
 import os
 import re
 import time
+import hashlib
 import logging
 import datetime as dt
 
@@ -68,6 +78,30 @@ def product_key(name: str) -> str:
     s = _SHADE2.sub("", s)
     s = _SHADE.sub("", s)
     return (s or nospace(name))[:200]
+
+
+def _item_key(x: dict) -> str:
+    """품목 한 건의 안정적인 식별자.
+
+    🔴 이 API에는 품목 고유 ID가 없다(모듈 설명 ④). 처음 판은 COSMETIC_REPORT_SEQ를
+    읽었는데 **그런 필드가 없어서** 전 행이 빈 문자열이 됐고, UNIQUE(brand, …)에
+    걸려 1,074건이 브랜드당 1건(34행)으로 덮어써졌다. 로그는 '신규 34'라고 적어
+    정상처럼 보였다 — 조용히 틀린 쪽이라 더 나빴다.
+
+    그래서 자연키를 쓴다: 제품명 + 신고일 + 업체일련번호.
+    실측(2026-12-16, 마지막 페이지 330건)에서 이 조합은 330/330 유일했다.
+    제품명만으로도 그 페이지에선 유일했지만, 같은 이름을 다른 업체가 따로 신고하는
+    경우가 전체 19만 건에는 있을 수 있어 업체·날짜를 같이 묶는다.
+
+    해시를 쓰는 이유는 제품명이 400자까지 오기 때문이다. 값 자체는 의미가 없고
+    원본은 item_name·report_date·entp_name 컬럼에 그대로 남는다.
+    """
+    raw = "|".join([
+        nospace(x.get("ITEM_NAME") or ""),
+        (x.get("REPORT_DATE") or "").strip(),
+        str(x.get("ENTP_SEQ") or "").strip(),
+    ])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:32]
 
 
 # ── 회사 → 브랜드 지도 ────────────────────────────────────────────────────
@@ -125,7 +159,7 @@ def _ensure_table(session) -> None:
         CREATE TABLE IF NOT EXISTS {DB_SCHEMA}.mfds_items (
             id BIGSERIAL PRIMARY KEY,
             brand VARCHAR(100) NOT NULL,
-            report_seq VARCHAR(40) NOT NULL,
+            item_key VARCHAR(40) NOT NULL,   -- _item_key() 자연키 해시. API에 ID가 없다
             item_name VARCHAR(400),
             product_key VARCHAR(200),        -- 색상·호수 꼬리를 뗀 '제품' 단위 키
             entp_name VARCHAR(200),
@@ -134,12 +168,35 @@ def _ensure_table(session) -> None:
             report_flag VARCHAR(60),
             spf VARCHAR(20),
             pa VARCHAR(20),
-            water_proof VARCHAR(60),
             matched_on VARCHAR(20),          -- 제품명에서 실제로 걸린 브랜드 표기
             fetched_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-            UNIQUE(brand, report_seq)
+            UNIQUE(brand, item_key)
         )
     """))
+    # ── 1판에서 넘어오는 자리 고치기 ──────────────────────────────────────
+    # 1판은 없는 필드(COSMETIC_REPORT_SEQ)를 읽어 report_seq가 전 행 빈 문자열이
+    # 됐고, water_proof도 없는 필드(WATER_PROOFING_NAME)라 항상 NULL이었다.
+    # 컬럼 이름을 바꾸고, 키가 빈 행은 버린다 — 그 행들은 1,074건이 뭉개진 잔해다.
+    session.execute(text(f"""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_schema = '{DB_SCHEMA}'
+                         AND table_name = 'mfds_items'
+                         AND column_name = 'report_seq') THEN
+                EXECUTE 'ALTER TABLE {DB_SCHEMA}.mfds_items
+                         RENAME COLUMN report_seq TO item_key';
+            END IF;
+        END $$;
+    """))
+    session.execute(text(
+        f"ALTER TABLE {DB_SCHEMA}.mfds_items DROP COLUMN IF EXISTS water_proof"))
+    gone = session.execute(text(
+        f"DELETE FROM {DB_SCHEMA}.mfds_items WHERE COALESCE(item_key, '') = ''"
+    )).rowcount
+    if gone:
+        logger.warning("식약처: 키가 빈 잔해 %d행 삭제 — 1판 버그(품목 ID 없는 필드를 읽음)", gone)
+
     session.execute(text(
         f"CREATE INDEX IF NOT EXISTS ix_mfds_brand_date "
         f"ON {DB_SCHEMA}.mfds_items (brand, report_date DESC)"))
@@ -162,16 +219,16 @@ def _parse_date(s: str) -> "dt.date | None":
 def _save(session, brand: str, matched_on: str, x: dict) -> bool:
     row = session.execute(text(f"""
         INSERT INTO {DB_SCHEMA}.mfds_items
-            (brand, report_seq, item_name, product_key, entp_name, manuf_name,
-             report_date, report_flag, spf, pa, water_proof, matched_on)
-        VALUES (:b, :sq, :it, :pk, :en, :mn, :rd, :fl, :spf, :pa, :wp, :md)
-        ON CONFLICT (brand, report_seq) DO UPDATE SET
+            (brand, item_key, item_name, product_key, entp_name, manuf_name,
+             report_date, report_flag, spf, pa, matched_on)
+        VALUES (:b, :sq, :it, :pk, :en, :mn, :rd, :fl, :spf, :pa, :md)
+        ON CONFLICT (brand, item_key) DO UPDATE SET
             item_name = EXCLUDED.item_name, spf = EXCLUDED.spf, pa = EXCLUDED.pa,
             report_date = EXCLUDED.report_date, matched_on = EXCLUDED.matched_on,
             fetched_at = NOW()
         RETURNING (xmax = 0) AS inserted
     """), {
-        "b": brand, "sq": (x.get("COSMETIC_REPORT_SEQ") or "")[:40],
+        "b": brand, "sq": _item_key(x),
         "it": (x.get("ITEM_NAME") or "")[:400],
         "pk": product_key(x.get("ITEM_NAME") or ""),
         "en": (x.get("ENTP_NAME") or "")[:200],
@@ -180,7 +237,6 @@ def _save(session, brand: str, matched_on: str, x: dict) -> bool:
         "fl": (x.get("REPORT_FLAG_NAME") or "")[:60],
         "spf": (x.get("SPF") or "")[:20],
         "pa": (x.get("PA") or "")[:20],
-        "wp": (x.get("WATER_PROOFING_NAME") or "")[:60],
         "md": matched_on,
     }).fetchone()
     return bool(row[0]) if row else False

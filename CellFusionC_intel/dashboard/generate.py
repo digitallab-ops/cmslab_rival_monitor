@@ -9,6 +9,7 @@ import html as html_lib
 import json
 import logging
 import os
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -44,6 +45,7 @@ from analytics.queries import (
     get_export_period_label,
     get_market_growth_story,
     get_trademark_signals,
+    get_field_landscape,
     get_google_spikes,
     get_brand_composite_score,
     get_pending_brand_candidates,
@@ -1133,6 +1135,590 @@ def _tm_ingredients(mark: str, limit: int = 3) -> str:
         if len(out) >= limit:
             break
     return " · ".join(out)
+
+
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 분야 판세 — 목업 v7(scratchpad/mock/gen7.py)에서 옮겨왔다
+# ══════════════════════════════════════════════════════════════════════════
+# 그대로 복사하지 않았다. 목업은 독립 페이지였고 여기는 '경쟁사' 탭 안이다.
+# 호스트 디자인 시스템에 맞춰 세 가지를 바꿨다:
+#   ① 목업의 --gold(#fab219)는 여기서 --warning이다. 이 화면의 --gold는 블루
+#      별칭(--blue #3987e5)이라 그대로 쓰면 액센트가 바뀐다. 게다가 이 색이
+#      칠해지는 자리는 전부 '아직 안 끝난 것 = 주목'이라 --warning이 의미도 맞다.
+#   ② box-shadow를 전부 border로 바꿨다 — 디자인 시스템 규칙(표면색+border로 깊이).
+#   ③ 테마 3상태(light/dark/system) 블록을 뺐다. 이 대시보드는 다크 전용이다.
+# 클래스는 전부 fl- 접두사다. 목업의 .chip·.note·.key·summary::before를 그대로
+# 들여오면 같은 탭의 기존 접힘 블록(.evidence-fold)까지 같이 바뀐다.
+
+_FIELD_LANDSCAPE_CSS = """
+/* ── 분야 판세 ── */
+.fl-lead{font-size:16px;line-height:1.6;color:var(--text-secondary);margin:0 0 14px;
+  max-width:46em;text-wrap:balance}
+.fl-lead b{color:var(--text-primary);font-weight:650}
+.fl-lead u{text-decoration:none;color:var(--warning);font-weight:650}
+.fl-note{margin:0 0 14px;color:var(--text-muted);font-size:13px;line-height:1.6;max-width:48em}
+.fl-note b{color:var(--text-secondary);font-weight:600}
+.fl-h4{margin:26px 0 5px;font-size:15px;font-weight:650;color:var(--text-primary);
+  display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+.fl-h4 i{font-style:normal;font-family:var(--mono);font-size:10.5px;color:var(--warning);
+  border:1px solid color-mix(in srgb,var(--warning) 40%,transparent);
+  border-radius:4px;padding:1px 5px;line-height:1.5}
+.fl-h4 em{font-style:normal;color:var(--text-muted);font-weight:400;font-size:12.5px}
+
+/* 요약 4칸 */
+.fl-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;
+  background:var(--gridline);border:1px solid var(--border);border-radius:8px;
+  overflow:hidden;margin:0 0 22px}
+.fl-kpi{background:var(--surface-1);padding:13px 15px 14px;display:flex;
+  flex-direction:column;gap:1px}
+.fl-kpi .fl-kl{font-family:var(--mono);font-size:10px;letter-spacing:.09em;
+  text-transform:uppercase;color:var(--text-muted)}
+.fl-kpi .fl-kn{font-size:25px;font-weight:650;letter-spacing:-.03em;line-height:1.2;
+  color:var(--text-primary)}
+.fl-kpi .fl-kd{font-size:11.5px;color:var(--text-muted);line-height:1.45}
+.fl-kpi.fl-hot{background:color-mix(in srgb,var(--warning) 9%,var(--surface-1))}
+.fl-kpi.fl-hot .fl-kn,.fl-kpi.fl-hot .fl-kl{color:var(--warning)}
+
+/* ① 분야 순위 막대 + 옆 패널 */
+.fl-stage{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:18px;align-items:start}
+.fl-rank{display:flex;flex-direction:column;gap:3px}
+.fl-fr{background:var(--surface-1);border:1px solid var(--border);border-radius:8px;
+  padding:12px 15px 11px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 14px}
+.fl-fh{display:flex;align-items:baseline;gap:9px;grid-column:1}
+.fl-fh b{font-size:15px;font-weight:650;color:var(--text-primary)}
+.fl-fh u{text-decoration:none;margin-left:auto;font-family:var(--mono);font-size:18px;
+  font-weight:600;letter-spacing:-.02em;color:var(--text-primary)}
+.fl-fh u small{font-size:10.5px;color:var(--text-muted);margin-left:1px;font-weight:400}
+.fl-fb{grid-column:1;display:flex;gap:2px;height:12px;margin:5px 0 0}
+.fl-fb i{display:block;width:var(--w);border-radius:2px;min-width:3px}
+.fl-fb .fl-s0{background:var(--warning)}
+.fl-fb .fl-s1{background:color-mix(in srgb,var(--warning) 36%,var(--surface-3))}
+.fl-fb .fl-s2{background:var(--surface-3);border:1px solid var(--border)}
+.fl-fm{grid-column:2;grid-row:2;align-self:center;font-size:11px;color:var(--text-muted);
+  white-space:nowrap;padding-left:4px}
+.fl-fm b{font-family:var(--mono);font-size:12.5px;color:var(--warning);font-weight:600}
+.fl-fc{grid-column:1 / -1;display:flex;flex-wrap:wrap;align-items:stretch;gap:5px;margin-top:9px}
+.fl-tag{font-family:var(--mono);font-size:9.5px;letter-spacing:.05em;padding:1px 6px;
+  border-radius:3px;color:var(--warning);
+  border:1px solid color-mix(in srgb,var(--warning) 42%,transparent)}
+.fl-tag.fl-cold{color:var(--text-muted);border-color:var(--baseline)}
+.fl-chip{font-size:11.5px;padding:2.5px 8px;border-radius:999px;white-space:nowrap;
+  background:var(--surface-2);color:var(--text-secondary);border:1px solid var(--border)}
+.fl-chip.fl-c0{background:var(--warning);color:#120d02;font-weight:650;border-color:var(--warning)}
+.fl-chip.fl-c1{background:color-mix(in srgb,var(--warning) 14%,var(--surface-2));
+  color:var(--text-primary);
+  border-color:color-mix(in srgb,var(--warning) 36%,transparent)}
+.fl-csep{width:1px;align-self:stretch;background:var(--baseline);margin:1px 4px}
+.fl-key{display:flex;flex-wrap:wrap;gap:7px 20px;margin:12px 0 0;font-size:11.5px;
+  color:var(--text-muted)}
+.fl-key span{display:inline-flex;align-items:center;gap:6px}
+.fl-key i{width:16px;height:8px;border-radius:2px;background:var(--surface-3);
+  border:1px solid var(--border);flex:none}
+.fl-key .fl-k0{background:var(--warning);border-color:var(--warning)}
+.fl-key .fl-k1{background:color-mix(in srgb,var(--warning) 36%,var(--surface-3));
+  border-color:transparent}
+
+/* 옆 패널 — 한 건 = 한 줄, 날짜는 머리줄 */
+.fl-side{background:var(--surface-1);border:1px solid var(--border);border-radius:8px;
+  padding:14px 15px 12px}
+.fl-side h5{margin:0;font-size:13px;font-weight:650;color:var(--text-primary)}
+.fl-side .fl-rng{margin:1px 0 9px;font-family:var(--mono);font-size:10px;color:var(--text-muted)}
+.fl-side .fl-cnt{margin:0 0 4px;padding-bottom:10px;border-bottom:1px solid var(--border);
+  font-size:12px;color:var(--text-secondary);line-height:1.5}
+.fl-side .fl-cnt b{color:var(--warning);font-family:var(--mono);font-size:14px;font-weight:650}
+.fl-side ul{list-style:none;margin:0;padding:0 0 8px}
+.fl-side li{display:flex;align-items:baseline;gap:7px;padding:4px 0;min-width:0}
+.fl-side li.fl-dh{justify-content:space-between;margin:9px 0 1px;padding:0 0 4px;
+  border-bottom:1px solid var(--border);font-family:var(--mono);font-size:10px;
+  letter-spacing:.05em;color:var(--text-muted)}
+.fl-side li.fl-dh:first-child{margin-top:0}
+.fl-side li.fl-dh em{font-style:normal;color:var(--text-secondary)}
+.fl-side li b{font-size:11.5px;font-weight:650;white-space:nowrap;color:var(--text-primary)}
+.fl-side .fl-wn{font-size:11px;color:var(--text-secondary);flex:1;min-width:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fl-side .fl-ws{font-style:normal;font-family:var(--mono);font-size:9.5px;
+  color:var(--warning);white-space:nowrap}
+.fl-side li.fl-pre{position:relative;padding-left:8px}
+.fl-side li.fl-pre::before{content:"";position:absolute;left:0;top:5px;bottom:5px;width:2px;
+  border-radius:2px;background:var(--warning)}
+.fl-side li.fl-pre b{color:var(--warning)}
+.fl-side .fl-lgd{margin:0;padding:9px 0 0;border-top:1px solid var(--border);
+  font-size:10.5px;color:var(--text-muted);display:flex;align-items:center;gap:6px}
+.fl-side .fl-lgd i{width:2px;height:11px;border-radius:2px;background:var(--warning);flex:none}
+
+/* ② 발표 전 */
+.fl-fasts{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px}
+.fl-fast{background:var(--surface-1);border:1px solid var(--border);
+  border-left:2.5px solid var(--warning);border-radius:8px;padding:13px 15px}
+.fl-fast h5{margin:0;font-size:14.5px;font-weight:650;color:var(--text-primary)}
+.fl-fast h5 em{font-style:normal;font-size:11px;color:var(--text-muted);font-weight:400;
+  margin-left:8px}
+.fl-fast p{margin:2px 0 6px;font-family:var(--mono);font-size:10px;color:var(--text-muted)}
+.fl-fast ul{list-style:none;margin:0;padding:0}
+.fl-fast li{padding:6px 0;border-top:1px solid var(--border);font-size:12px;line-height:1.5;
+  color:var(--text-secondary)}
+.fl-fast li em{font-style:normal;font-family:var(--mono);font-size:10px;color:var(--warning);
+  margin-left:7px}
+
+/* ③ 해외 커버리지 */
+.fl-cov{display:flex;flex-direction:column;gap:1px;background:var(--gridline);
+  border:1px solid var(--border);border-radius:8px;overflow:hidden;margin:0 0 18px}
+.fl-cv{display:grid;
+  grid-template-columns:60px minmax(80px,1fr) 62px 46px minmax(150px,1.1fr);
+  align-items:center;gap:13px;padding:10px 14px;background:var(--surface-1);font-size:12.5px}
+.fl-cv .fl-cc{font-weight:650;white-space:nowrap;color:var(--text-primary)}
+.fl-cv .fl-bar{height:9px;border-radius:5px;background:var(--surface-2);overflow:hidden;
+  border:1px solid var(--border)}
+.fl-cv .fl-bar i{display:block;height:100%;width:var(--p);border-radius:5px;
+  background:var(--warning)}
+.fl-cv.fl-est .fl-bar i{background:repeating-linear-gradient(135deg,
+  color-mix(in srgb,var(--warning) 52%,transparent) 0 4px,transparent 4px 9px)}
+.fl-cv.fl-off .fl-bar{background:transparent;border:0;height:1px;border-radius:0;
+  border-top:1px dashed var(--baseline)}
+.fl-cv .fl-num{font-family:var(--mono);font-size:13.5px;text-align:right;white-space:nowrap;
+  color:var(--text-primary)}
+.fl-cv .fl-br{font-family:var(--mono);font-size:10.5px;color:var(--text-muted);
+  text-align:right;white-space:nowrap}
+.fl-cv .fl-st{font-size:11px;color:var(--text-muted);line-height:1.45}
+.fl-cv.fl-ok .fl-st{color:var(--aqua);font-weight:600}
+.fl-cv.fl-est .fl-num,.fl-cv.fl-est .fl-st{color:var(--warning)}
+.fl-cv.fl-est .fl-st b{font-weight:700}
+.fl-cv.fl-off{background:var(--page)}
+.fl-cv.fl-off .fl-cc,.fl-cv.fl-off .fl-num{color:var(--text-muted);font-weight:500}
+
+/* 연도 막대 — 나라마다 자기 트랙(한 트랙에 둘을 넣으면 합이 100%를 넘어 눌린다) */
+.fl-ykey{display:flex;gap:7px 18px;flex-wrap:wrap;margin:0 0 11px;font-size:11.5px;
+  color:var(--text-muted)}
+.fl-ykey span{display:inline-flex;align-items:center;gap:6px}
+.fl-ykey i{width:18px;height:7px;border-radius:2px;flex:none}
+.fl-ykey .fl-ku{background:color-mix(in srgb,var(--warning) 55%,var(--surface-3))}
+.fl-ykey .fl-kj{background:repeating-linear-gradient(135deg,
+  color-mix(in srgb,var(--warning) 52%,transparent) 0 3px,transparent 3px 7px);
+  border:1px solid color-mix(in srgb,var(--warning) 34%,transparent)}
+.fl-yrs{display:flex;flex-direction:column;gap:9px;max-width:42em;margin:0 0 10px}
+.fl-yr{display:grid;grid-template-columns:38px minmax(0,1fr) 54px;align-items:center;
+  gap:0 13px}
+.fl-yr .fl-yl{font-family:var(--mono);font-size:11.5px;color:var(--text-muted)}
+.fl-yr .fl-yt{display:flex;flex-direction:column;gap:3px;min-width:0}
+.fl-yr .fl-tk{display:block;height:7px;border-radius:2px;background:var(--surface-2)}
+.fl-yr .fl-tk i{display:block;height:100%;width:var(--p);border-radius:2px}
+.fl-yr .fl-tk i.fl-u{background:color-mix(in srgb,var(--warning) 55%,var(--surface-3))}
+.fl-yr .fl-tk i.fl-j{background:repeating-linear-gradient(135deg,
+  color-mix(in srgb,var(--warning) 52%,transparent) 0 3px,transparent 3px 7px)}
+.fl-yr .fl-yn{font-family:var(--mono);font-size:11.5px;text-align:right;white-space:nowrap;
+  display:flex;flex-direction:column;gap:3px;line-height:7px}
+.fl-yr .fl-yn b{font-weight:600;color:var(--text-secondary)}
+.fl-yr .fl-yn em{font-style:normal;color:var(--text-muted)}
+.fl-yr.fl-now .fl-yl{color:var(--warning);font-weight:650}
+.fl-yr.fl-now .fl-tk i.fl-u{background:var(--warning)}
+.fl-yr.fl-now .fl-yn b{color:var(--warning);font-weight:650}
+
+.fl-lost{margin:12px 0 0;width:100%;border-collapse:collapse;font-size:11.5px;max-width:48em}
+.fl-lost td{padding:5px 9px;border-bottom:1px solid var(--border);color:var(--text-secondary)}
+.fl-lost .fl-d{font-family:var(--mono);font-size:10.5px;color:var(--text-muted);
+  white-space:nowrap;width:88px}
+.fl-lost .fl-b{font-weight:650;color:var(--text-primary);white-space:nowrap;width:84px}
+.fl-lost .fl-m{font-family:var(--mono);font-size:10.5px;color:var(--text-muted);
+  word-break:break-all}
+
+/* 접힘 — 전역 details를 안 건드리려고 전부 .fl- 안에서만 */
+.fl-fold{border-top:1px solid var(--border);padding-top:14px;margin-top:20px}
+.fl-fold>summary{cursor:pointer;font-size:13px;color:var(--text-muted);list-style:none;
+  display:flex;align-items:center;gap:8px}
+.fl-fold>summary::-webkit-details-marker{display:none}
+.fl-fold>summary::before{content:"\\25B8";color:var(--warning);font-size:10px}
+.fl-fold[open]>summary::before{content:"\\25BE"}
+.fl-fold>summary:focus-visible{outline:2px solid var(--warning);outline-offset:3px;
+  border-radius:3px}
+.fl-all{margin-top:12px}
+.fl-brow{border-bottom:1px solid var(--border)}
+.fl-brow>summary{cursor:pointer;list-style:none;display:grid;
+  grid-template-columns:13px 8.5em 6em 4.6em minmax(0,1fr) auto;
+  align-items:baseline;gap:10px;padding:7px 9px;font-size:12.5px;color:var(--text-secondary)}
+.fl-brow>summary::-webkit-details-marker{display:none}
+.fl-brow>summary::before{content:"\\25B8";color:var(--text-muted);font-size:9px}
+.fl-brow[open]>summary::before{content:"\\25BE";color:var(--warning)}
+.fl-brow>summary:hover,.fl-brow[open]>summary{background:var(--surface-1)}
+.fl-brow .fl-bn{white-space:nowrap;font-weight:650;font-size:13px;color:var(--text-primary)}
+.fl-brow .fl-f{color:var(--text-secondary);white-space:nowrap}
+.fl-brow .fl-sg{white-space:nowrap;font-size:11.5px;font-weight:600}
+.fl-brow .fl-sg.fl-x2{color:var(--text-muted)}
+.fl-brow .fl-sg.fl-x1{color:var(--text-secondary)}
+.fl-brow .fl-sg.fl-x0{color:var(--warning)}
+.fl-brow .fl-ev{font-family:var(--mono);font-size:10px;color:var(--text-muted)}
+.fl-brow .fl-dt{font-family:var(--mono);color:var(--text-muted);font-size:10.5px;
+  white-space:nowrap}
+.fl-evt{width:100%;border-collapse:collapse;font-size:11.5px;margin:0 0 12px;
+  background:var(--surface-1)}
+.fl-evt td{padding:3px 8px;color:var(--text-secondary);vertical-align:top;border:0}
+.fl-evt .fl-d{font-family:var(--mono);color:var(--text-muted);white-space:nowrap;width:86px}
+.fl-evt .fl-s{font-family:var(--mono);font-size:10px;color:var(--text-muted);
+  white-space:nowrap;width:48px}
+.fl-evt em{font-style:normal;font-family:var(--mono);color:var(--warning);font-size:10px}
+
+.fl-foot{margin-top:20px;padding-top:14px;border-top:1px solid var(--border);
+  color:var(--text-muted);font-size:11.5px;line-height:1.75}
+.fl-foot b{color:var(--text-secondary);font-weight:600}
+.fl-foot p{margin:0 0 8px;max-width:58em}
+
+@media (max-width:1100px){
+  .fl-stage{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:760px){
+  .fl-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .fl-fr{grid-template-columns:minmax(0,1fr)}
+  .fl-fm{grid-column:1;grid-row:auto;padding-left:0;margin-top:5px}
+  .fl-cv{grid-template-columns:52px minmax(0,1fr) auto;gap:6px 10px}
+  .fl-cv .fl-br{display:none}
+  .fl-cv .fl-st{grid-column:1 / -1;padding-left:52px}
+  .fl-yr{grid-template-columns:34px minmax(0,1fr) 46px;gap:0 9px}
+  /* .fl-f를 숨기면 그리드 칸이 비므로 열 수도 같이 줄인다 */
+  .fl-brow>summary{grid-template-columns:13px 7.5em 4.6em minmax(0,1fr) auto;gap:8px}
+  .fl-brow .fl-f{display:none}
+}
+"""
+
+
+def _fl_eun(w: str) -> str:
+    """받침이 있으면 '은', 없으면 '는'. 분야 이름이 바뀌어도 조사가 안 틀리게."""
+    c = (w or " ").strip()[-1:]
+    if not c or not ("가" <= c <= "힣"):
+        return "은"
+    return "는" if (ord(c) - 0xAC00) % 28 == 0 else "은"
+
+
+def _fl_spec(spf: str, pa: str, shades: int = 1) -> str:
+    """SPF·PA·색상 수를 한 줄로.
+
+    PA는 DB에 '+' 개수(숫자 문자열)로 들어 있다. 그대로 쓰면 'SPF50+ · 4'가 돼서
+    4가 뭔지 아무도 모른다. 숫자가 아니면 적힌 그대로 쓴다.
+    """
+    out = []
+    if (spf or "").strip():
+        out.append("SPF" + spf.strip())
+    pa = (pa or "").strip()
+    if pa:
+        out.append("PA" + "+" * int(pa) if pa.isdigit() else pa)
+    if shades > 1:
+        out.append("%d색" % shades)
+    return " · ".join(out)
+
+
+def _render_field_landscape(fl: dict) -> str:
+    """경쟁사 분야 판세 — 어디가 붐비고 누가 아직 안 팔고 있나.
+
+    목업 v7의 구조를 그대로 따른다: 요약 4칸 → ① 분야 막대 + 이번 주 움직임
+    → ② 발표 전 → ③ 해외 커버리지 → 전체 브랜드(접힘) → 방법·출처.
+
+    목업에서 **뺀 것**: ③의 브랜드 칩(최근 1년 미국 출원 건수).
+    바로 아래 '🪧 해외 상표 출원' 섹션의 .tm-chip이 같은 걸 이미 그린다.
+
+    🔴 목업은 분야가 항상 5개이고 자외선차단이 항상 있는 하루치 스냅샷으로만
+    돌았다. 실데이터는 매일 달라지므로 비는 경우를 전부 막는다 —
+    분야 0개, 자외선차단 없음, 4곳 이상인 분야 없음, 이번 주 0건.
+    """
+    rows = (fl or {}).get("rows") or []
+    if not rows:
+        return ""
+
+    try:
+        asof = datetime.fromisoformat(fl["asof"]).date()
+    except Exception:
+        asof = datetime.utcnow().date()
+    nb = len(rows)
+    win = int(fl.get("days") or 60)
+
+    # ── 분야로 묶기 ───────────────────────────────────────────────────────
+    order = {"판매 중": 2, "발표함": 1, "발표 전": 0}
+    bucket = defaultdict(list)
+    for r in rows:
+        bucket[r.get("g") or "기타"].append(r)
+
+    fields = []
+    for cat, rs in sorted(bucket.items(), key=lambda x: (-len(x[1]), x[0])):
+        rs.sort(key=lambda r: (order.get(r["stage"], 0), r.get("days", 0)))
+        pre = [r for r in rs if r["stage"] == "발표 전"]
+        ann = [r for r in rs if r["stage"] == "발표함"]
+        sold = [r for r in rs if r["stage"] == "판매 중"]
+        fields.append({"cat": cat, "rs": rs, "n": len(rs), "pre": pre, "ann": ann,
+                       "sold": sold, "open": len(pre) + len(ann)})
+    if not fields:
+        return ""
+
+    nmax = max(f["n"] for f in fields)      # 막대 길이 기준 — 칸마다 다르면 비교 불가
+    top = fields[0]
+    pre_all = [r for f in fields for r in f["pre"]]
+    pre_names = {r["ko"] for r in pre_all}
+    # 규모가 있으면서 가장 조용한 칸. 2곳짜리 칸은 비교 대상이 못 된다(1/2도 50%다).
+    cold = min((f for f in fields if f["n"] >= 4),
+               key=lambda f: (f["open"] / f["n"], -f["n"]), default=None)
+
+    # ── 이번 주 움직임 ────────────────────────────────────────────────────
+    wk_from = asof - timedelta(days=7)
+    week = []
+    for r in rows:
+        for p in r["prods"]:
+            try:
+                d = datetime.fromisoformat(p["date"]).date()
+            except Exception:
+                continue
+            if wk_from <= d <= asof:
+                week.append({"date": p["date"], "ko": r["ko"], "g": r.get("g") or "",
+                             "name": p["name"], "spf": p.get("spf", ""),
+                             "pa": p.get("pa", ""), "shades": p.get("shades", 1),
+                             "pre": r["ko"] in pre_names})
+    week.sort(key=lambda x: (x["date"], x["ko"]), reverse=True)
+    wk_by = Counter(w["g"] for w in week)
+    wk_top = wk_by.most_common(1)[0] if wk_by else ("", 0)
+
+    # ── 해외 ──────────────────────────────────────────────────────────────
+    intl = (fl or {}).get("intl") or {}
+    us, jp = intl.get("us") or {}, intl.get("jp") or {}
+    us_n = sum(len(v) for v in us.values())
+    jp_n = sum(len(v) for v in jp.values())
+    us_year = Counter(d[:4] for v in us.values() for _m, d, _e in v)
+    jp_year = Counter(d[:4] for v in jp.values() for _m, d, _e in v)
+    years = [str(y) for y in range(asof.year - 4, asof.year + 1)]
+    ymax = max([max(us_year[y], jp_year[y]) for y in years] or [0]) or 1
+    cur_us = us_year[str(asof.year)]
+    # 🔴 '역대 최다'는 계산해서 적는다. 목업은 이 문장을 **고정 문자열로** 박아뒀다 —
+    # 그때 우연히 참이었을 뿐, 내년에 덜 나오면 화면이 거짓말을 한다.
+    peak = bool(us_year) and cur_us >= max(us_year.values()) and cur_us > 0
+    jp_raw = (intl.get("raw") or {}).get("JP", 0)
+    jp_blank = (intl.get("blank") or {}).get("JP", 0)
+    us_raw = (intl.get("raw") or {}).get("US", 0)
+    us_blank = (intl.get("blank") or {}).get("US", 0)
+
+    # ══ 조각 ══════════════════════════════════════════════════════════════
+    def chips(f):
+        """단계가 바뀌는 자리에 칸막이. 순서가 있다는 걸 보이게 한다."""
+        out = []
+        for cls, rs in (("fl-c0", f["pre"]), ("fl-c1", f["ann"]), ("fl-c2", f["sold"])):
+            if not rs:
+                continue
+            if out:
+                out.append('<span class="fl-csep" aria-hidden="true"></span>')
+            out += ['<span class="fl-chip %s">%s</span>' % (cls, _esc(r["ko"]))
+                    for r in rs]
+        return "".join(out)
+
+    kpi = [("경쟁사", "%d곳" % nb, "%d개 분야로 나뉩니다" % len(fields), ""),
+           ("최근 7일 신고", "%d건" % len(week),
+            ("%s이 %d건으로 가장 많습니다" % (wk_top[0], wk_top[1])) if wk_top[1]
+            else "이번 주는 새 신고가 없습니다", ""),
+           ("발표 전", "%d곳" % len(pre_all),
+            "신고는 끝났는데 기사가 없습니다" if pre_all
+            else "지금은 없습니다 — 신고된 곳이 모두 기사나 랭킹까지 갔습니다",
+            "fl-hot" if pre_all else ""),
+           ("미국 상표 %d년" % asof.year, "%d건" % cur_us,
+            "역대 최다입니다" if peak else "직전 해 %d건" % us_year[str(asof.year - 1)], "")]
+    kpis = "".join(
+        '<div class="fl-kpi %s"><span class="fl-kl">%s</span>'
+        '<b class="fl-kn">%s</b><span class="fl-kd">%s</span></div>'
+        % (k, _esc(l), _esc(n), _esc(d)) for l, n, d, k in kpi)
+
+    bars = []
+    for f in fields:
+        tag = ""
+        if f is top:
+            tag = '<span class="fl-tag">가장 많다</span>'
+        elif cold is not None and f is cold:
+            tag = '<span class="fl-tag fl-cold">가장 조용하다</span>'
+        segs = "".join(
+            '<i class="%s" style="--w:%.4f%%" title="%s %d곳"></i>'
+            % (cls, len(rs) / nmax * 100, nm, len(rs))
+            for cls, rs, nm in (("fl-s0", f["pre"], "발표 전"),
+                                ("fl-s1", f["ann"], "발표함"),
+                                ("fl-s2", f["sold"], "판매 중")) if rs)
+        bars.append(
+            '<div class="fl-fr"><div class="fl-fh"><b>%s</b>%s'
+            '<u>%d<small>곳</small></u></div><div class="fl-fb">%s</div>'
+            '<div class="fl-fm">아직 안 파는 곳 <b>%d</b></div>'
+            '<div class="fl-fc">%s</div></div>'
+            % (_esc(f["cat"]), tag, f["n"], segs, f["open"], chips(f)))
+
+    _DOW = "월화수목금토일"
+    wk_rows, _cur = [], None
+    for w in week:
+        if w["date"] != _cur:
+            _cur = w["date"]
+            d = datetime.fromisoformat(_cur).date()
+            wk_rows.append('<li class="fl-dh"><span>%s (%s)</span><em>%d건</em></li>'
+                           % (d.strftime("%m/%d"), _DOW[d.weekday()],
+                              sum(1 for x in week if x["date"] == _cur)))
+        sp = _fl_spec(w["spf"], w["pa"], w["shades"])
+        wk_rows.append(
+            '<li%s title="%s"><b>%s</b><span class="fl-wn">%s</span>%s</li>'
+            % (' class="fl-pre"' if w["pre"] else "",
+               _esc("%s · %s" % (w["ko"], w["name"])), _esc(w["ko"]), _esc(w["name"]),
+               ('<em class="fl-ws">%s</em>' % _esc(sp)) if sp else ""))
+    if not wk_rows:
+        wk_rows.append('<li class="fl-dh"><span>최근 7일 신고 없음</span></li>')
+
+    fast = []
+    for r in pre_all:
+        items = "".join(
+            '<li>%s<em>%s</em></li>' % (_esc(p["name"]), _esc(_fl_spec(p.get("spf"), p.get("pa"))))
+            for p in sorted(r["prods"], key=lambda p: p["date"], reverse=True)[:4])
+        fast.append('<div class="fl-fast"><h5>%s<em>%s</em></h5>'
+                    '<p>식약처 신고 %d건 · 가장 최근 %s</p><ul>%s</ul></div>'
+                    % (_esc(r["ko"]), _esc(r.get("g") or ""), r.get("mfds_n", 0),
+                       _esc(r["last"]), items))
+
+    cov_spec = [
+        ("미국", "fl-ok", 100 if us_n else 0, "%d건" % us_n, "%d곳" % len(us),
+         "출원인 이름까지 확인됨"),
+        ("일본", "fl-est", round(jp_n / max(us_n, 1) * 100), "%d건" % jp_n,
+         "%d곳" % len(jp), "출원인 칸이 비어 상표명으로 <b>추정</b>"),
+        ("유럽", "fl-off", 0, "—", "", "수집 경로 없음"),
+        ("중국", "fl-off", 0, "—", "", "수집 경로 없음 — API가 지원 안 함"),
+        ("동남아", "fl-off", 0, "—", "", "수집 경로 없음 — API가 지원 안 함"),
+    ]
+    cov = "".join(
+        '<div class="fl-cv %s"><span class="fl-cc">%s</span>'
+        '<span class="fl-bar"><i style="--p:%d%%"></i></span>'
+        '<b class="fl-num">%s</b><span class="fl-br">%s</span>'
+        '<span class="fl-st">%s</span></div>'
+        % (k, _esc(c), min(p, 100), _esc(n), _esc(b), st)
+        for c, k, p, n, b, st in cov_spec)
+
+    ybars = "".join(
+        '<div class="fl-yr%s"><span class="fl-yl">%s</span><span class="fl-yt">'
+        '<span class="fl-tk" title="미국 %d건"><i class="fl-u" style="--p:%.1f%%"></i></span>'
+        '<span class="fl-tk" title="일본 %d건(추정)"><i class="fl-j" style="--p:%.1f%%"></i></span>'
+        '</span><span class="fl-yn"><b>%d</b><em>%d</em></span></div>'
+        % (" fl-now" if y == str(asof.year) else "", y,
+           us_year[y], us_year[y] / ymax * 100,
+           jp_year[y], jp_year[y] / ymax * 100, us_year[y], jp_year[y])
+        for y in years)
+
+    jp_recent = sorted(((k, m, d) for k, v in jp.items() for m, d, _e in v),
+                       key=lambda x: x[2], reverse=True)[:6]
+    jlost = "".join(
+        '<tr><td class="fl-d">%s</td><td class="fl-b">%s</td>'
+        '<td class="fl-m">%s</td></tr>' % (_esc(d), _esc(k), _esc(m))
+        for k, m, d in jp_recent)
+
+    trows = []
+    for r in sorted(rows, key=lambda r: (order.get(r["stage"], 0), r.get("days", 0))):
+        ev = []
+        for p in sorted(r["prods"], key=lambda p: p["date"], reverse=True)[:3]:
+            ev.append('<tr><td class="fl-d">%s</td><td class="fl-s">신고</td>'
+                      '<td>%s<em>%s</em></td></tr>'
+                      % (_esc(p["date"]), _esc(p["name"]),
+                         _esc(_fl_spec(p.get("spf"), p.get("pa")))))
+        for m in (r.get("marks") or [])[:2]:
+            ev.append('<tr><td class="fl-d">%s</td><td class="fl-s">%s상표</td>'
+                      '<td>%s</td></tr>'
+                      % (_esc(m["date"]), _esc(m["country"]), _esc(m["mark"])))
+        for n in (r.get("news") or [])[:2]:
+            ev.append('<tr><td class="fl-d">%s</td><td class="fl-s">기사</td>'
+                      '<td>%s</td></tr>' % (_esc(n["date"]), _esc(n["title"][:74])))
+        nev = len(r["prods"]) + len(r.get("marks") or []) + len(r.get("news") or [])
+        trows.append(
+            '<details class="fl-brow"><summary><b class="fl-bn">%s</b>'
+            '<span class="fl-f">%s</span><span class="fl-sg %s">%s</span>'
+            '<span class="fl-ev">근거 %d</span><time class="fl-dt">%s</time></summary>'
+            '<table class="fl-evt"><tbody>%s</tbody></table></details>'
+            % (_esc(r["ko"]), _esc(r.get("g") or ""),
+               {"판매 중": "fl-x2", "발표함": "fl-x1"}.get(r["stage"], "fl-x0"),
+               _esc(r["stage"]), nev, _esc(r["last"]), "".join(ev)))
+
+    # 자외선차단은 늘 있는 게 아니다 — 없으면 그 각주만 뺀다.
+    uv = next((f for f in fields if f["cat"] == "자외선차단"), None)
+    uv_foot = ""
+    if uv:
+        uv_items = [p for r in uv["rs"] for p in r["prods"] if (p.get("spf") or "").strip()]
+        uv50 = sum(1 for p in uv_items if (p.get("spf") or "").startswith("50"))
+        if uv_items:
+            uv_foot = ('<p><b>자외선차단 숫자</b> — SPF 값이 적혀 있으면 이름과 상관없이 '
+                       '자외선차단으로 넣습니다. 이름만 보면 밤·기타인데 SPF50+로 신고된 '
+                       '제품이 있기 때문입니다. 신고된 자외선차단 제품 %d개 중 '
+                       '%d개가 SPF50+입니다.</p>' % (len(uv_items), uv50))
+
+    cold_line = ""
+    if cold is not None and cold is not top:
+        cold_line = (' %s%s %d곳이나 들어왔는데 아직 안 파는 곳이 %d곳뿐이라 '
+                     '이미 자리가 잡힌 시장입니다.'
+                     % (_esc(cold["cat"]), _fl_eun(cold["cat"]), cold["n"], cold["open"]))
+
+    return f"""
+<p class="fl-lead">지금 가장 붐비는 곳은 <u>{_esc(top['cat'])}</u>입니다.
+   {top['n']}곳이 들어와 있고, 그중 <b>{top['open']}곳은 아직 안 팔고 있습니다.</b>{cold_line}</p>
+
+<div class="fl-kpis">{kpis}</div>
+
+<h4 class="fl-h4"><i>1</i>어디가 붐비나<em>분야 {len(fields)}개 · 브랜드 {nb}곳</em></h4>
+<p class="fl-note">막대가 길수록 그 분야에 들어온 브랜드가 많고,
+   <b>노란 쪽이 아직 안 끝난 싸움</b>입니다. 브랜드는 <b>제품을 가장 많이 낸 분야
+   하나</b>에만 넣었습니다 — 그래야 막대를 다 더해서 {nb}곳이 됩니다.
+   칩은 왼쪽부터 <b>발표 전 → 발표함 → 판매 중</b> 순이고(칸막이로 구분),
+   같은 묶음 안에서는 <b>최근에 움직인 곳이 앞</b>입니다.</p>
+<div class="fl-stage">
+  <div>
+    <div class="fl-rank">{"".join(bars)}</div>
+    <p class="fl-key">
+      <span><i class="fl-k0"></i>발표 전 — 신고만 했고 기사도 랭킹도 없음</span>
+      <span><i class="fl-k1"></i>발표함 — 기사는 났는데 아직 랭킹 없음</span>
+      <span><i></i>판매 중 — 리테일 랭킹에 잡힘</span>
+    </p>
+  </div>
+  <aside class="fl-side">
+    <h5>이번 주 움직임</h5>
+    <p class="fl-rng">{wk_from.strftime('%m/%d')} – {asof.strftime('%m/%d')} · 식약처 신고</p>
+    <p class="fl-cnt"><b>{len(week)}</b>건이 새로 신고됐습니다.</p>
+    <ul>{"".join(wk_rows)}</ul>
+    <p class="fl-lgd"><i></i>금색 줄 = 아직 기사가 안 난 브랜드 ·
+       제품 이름 전체는 아래 표에</p>
+  </aside>
+</div>
+
+<h4 class="fl-h4"><i>2</i>누가 먼저 움직이나<em>식약처 문서에는 있고, 기사에는 없습니다</em></h4>
+<p class="fl-note">위 막대에서 <b>진한 노란 칩</b>, 옆 패널에서 <b>금색 줄</b>입니다.
+   제품 이름과 규격이 식약처 문서에 이미 적혀 있는데 보도자료는 아직 안 나왔습니다.</p>
+<div class="fl-fasts">{"".join(fast) or '<p class="fl-note">지금은 없습니다 — 신고만 된 브랜드가 모두 기사나 랭킹까지 갔습니다.</p>'}</div>
+
+<h4 class="fl-h4"><i>3</i>해외는 어디로 가나<em>상표 출원 · 경쟁사 {nb}곳 기준</em></h4>
+<p class="fl-note">나라마다 <b>볼 수 있는 정도가 다릅니다.</b> 그래서 건수만 적지 않고
+   그 나라를 얼마나 보고 있는지를 같이 적었습니다 — <b>0건과 "안 봤다"는 다릅니다.</b></p>
+<div class="fl-cov">{cov}</div>
+<p class="fl-note">해마다 <b>미국 막대 위, 일본 막대 아래</b>로 나란히 놓았습니다.
+   두 막대는 각자의 칸에서 자라므로 길이를 바로 비교하실 수 있습니다.</p>
+<p class="fl-ykey"><span><i class="fl-ku"></i>미국 — 출원인 확인됨</span>
+   <span><i class="fl-kj"></i>일본 — 상표명으로 추정</span></p>
+<div class="fl-yrs">{ybars}</div>
+<details class="fl-fold"><summary>일본 {jp_n}건은 왜 '추정'인가</summary>
+  <p class="fl-note" style="margin-top:12px">KIPRIS 해외상표 API가
+     <b>일본 건에는 출원인 이름을 거의 안 줍니다</b> — {jp_raw}건 중 <b>{jp_blank}건</b>이
+     빈칸입니다(미국은 {us_raw}건 중 {us_blank}건). "출원인이 그 브랜드 운영사인가"로
+     판정하던 규칙에서는 이름이 없으면 전부 남의 것으로 떨어져, 화면에
+     <b>일본 0건</b>으로 떠 있었습니다. 0건이 아니라 판정 불가였습니다.</p>
+  <p class="fl-note">지금은 출원인이 비었을 때만 <b>상표명이 브랜드 이름으로
+     시작하는지</b>로 대신 봅니다. '정확히 같은 것'만 보는 브랜드도 따로 있습니다 —
+     어뮤즈가 'AMUSEMENT PARK'를, GlowM이 'GLOW MANSION'을 물고 들어왔기 때문입니다.</p>
+  <table class="fl-lost"><tbody>{jlost}</tbody></table>
+</details>
+
+<details class="fl-fold"><summary>브랜드 {nb}곳 전체 보기 — 줄을 누르면 그 브랜드의 근거가 열립니다</summary>
+  <div class="fl-all">{"".join(trows)}</div>
+</details>
+
+<div class="fl-foot">
+  <p><b>단계는 코드가 정합니다</b> — 리테일 랭킹에 잡히면 '판매 중', 최근 {win}일
+     신제품 기사가 있으면 '발표함', 식약처 신고만 있으면 '발표 전'입니다.
+     문장이 아니라 규칙이고, 각 줄의 근거는 위 전체 보기에서 확인하실 수 있습니다.</p>
+  <p><b>분야를 묶은 이유</b> — 잘게 쪼개면 2곳짜리 칸이 여럿 생겨 비교가 안 됩니다.
+     소비자가 같은 자리에서 고르는 것끼리 묶었습니다 — 마스크팩과 패치는 붙이는 것,
+     토너·크림·클렌징은 바르는 기초입니다.</p>
+  {uv_foot}
+  <p><b>출처</b> — 식약처 기능성화장품 보고품목(공공데이터포털, 최근 {win}일) ·
+     KIPRIS 해외상표(US·JP, 마지막 수집 {_esc(intl.get('fetched') or '—')}) ·
+     뉴스 RSS·네이버 · 올리브영 등 리테일 랭킹. 색상 변형은 묶어서 제품 1건으로 셉니다.
+     <b>유럽·중국·동남아는 수집 경로가 없어 0건이 아니라 미수집입니다.</b></p>
+</div>
+"""
 
 
 def _render_trademark(sig: dict) -> str:
@@ -5342,6 +5928,7 @@ def _build_full_html(
     negative_signals: list = None,
     channel_moves: list = None,
     trademark_sig: dict = None,
+    field_landscape: dict = None,
     search_spikes: list = None,
     composite: list = None,
     score_trend: dict = None,
@@ -5409,6 +5996,7 @@ def _build_full_html(
     rank_trends_html  = _render_rank_trends(rank_trends or [])
     oliveyoung_html   = _render_oliveyoung(oliveyoung_flagship or {}, oliveyoung_movers or [], oliveyoung_reviews or [])
     trademark_html    = _render_trademark(trademark_sig or {})
+    field_landscape_html = _render_field_landscape(field_landscape or {})
     search_spikes_html = _render_search_spikes(search_spikes or [])
     # ── 커맨드센터(브리핑 탭) 신규 블록 ──
     metric_rail_html  = _render_metric_rail(stats, growth_story or {}, search_spikes or [], days)
@@ -5534,7 +6122,7 @@ window.cssv = (function () {{
 </script>
 <title>K-뷰티 경쟁사 인텔리전스 — 최근 {days}일</title>
 {chartjs_tag}
-<style>{_DASHBOARD_CSS}{worldmap_css}</style>
+<style>{_DASHBOARD_CSS}{worldmap_css}{_FIELD_LANDSCAPE_CSS}</style>
 </head>
 <body>
 <div class="mast">
@@ -5646,6 +6234,12 @@ window.cssv = (function () {{
     <!-- 우리(셀퓨전씨) 위치 (브리핑에서 이동) — 경쟁사 대비 기준선 -->
     <div class="eyebrow"><span class="lab">🪞 우리(셀퓨전씨) 위치</span><span class="rule"></span><span class="rt">경쟁사 대비 기준선</span></div>
     {self_position_html}
+
+    <!-- 분야 판세 — 어디가 붐비고 누가 아직 안 팔고 있나 -->
+    <div class="section" id="cx-field-landscape">
+      <div class="section-title">📊 분야 판세 <span class="section-sub">경쟁사가 어느 분야에 몰려 있고 어디까지 와 있나</span><span class="section-basis">📅 식약처 신고 기준</span></div>
+      {field_landscape_html}
+    </div>
 
     {competitor_tab_html}
 
@@ -6754,6 +7348,12 @@ def generate_report(output_path: str = "rival_report.html", days: int = 30) -> s
                 logger.warning("국내 상표(의도) 집계 스킵: %s", _ie)
         except Exception:
             trademark_sig = {"feed": [], "brands": []}
+        # 분야 판세 — 식약처 신고 기준. mfds_items 비면 {}라서 섹션이 안 그려진다.
+        try:
+            field_landscape = get_field_landscape(session)
+        except Exception as _fe:
+            logger.warning("분야 판세 조회 실패: %s", _fe)
+            field_landscape = {}
         # 글로벌 검색 급등(구글 트렌드) — google_trends 없으면 빈 리스트
         try:
             search_spikes = get_google_spikes(session)
@@ -7109,6 +7709,7 @@ def generate_report(output_path: str = "rival_report.html", days: int = 30) -> s
         oliveyoung_flagship=oliveyoung_flagship,
         oliveyoung_reviews=oliveyoung_reviews,
         trademark_sig=trademark_sig,
+        field_landscape=field_landscape,
         search_spikes=search_spikes,
         composite=composite,
         score_trend=score_trend,
