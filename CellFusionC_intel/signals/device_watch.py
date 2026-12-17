@@ -9,11 +9,22 @@
 사람이 매번 뉴스를 훑을 수는 없으니 수집된 기사에서 자동으로 잡아 슬랙에 올린다.
 브랜드 발견(brand_discovery)과 같은 자리 — 제안만 하고 판단은 사람이 한다.
 
-오탐을 줄이는 두 가지 장치:
+오탐을 줄이는 네 가지 장치:
   1) 업계 동향 기사 제외 — "K뷰티 다음은 K미용기기" 같은 기사에 브랜드가
      예시로 한 줄 끼는 경우가 대부분이다. brand_focus=primary만 본다.
   2) 출시 동사 요구 — '디바이스'라는 단어만으로는 부족하고, 내놨다는 말이
      같이 있어야 한다. 전시회 참관·시장 전망 기사가 이걸로 걸러진다.
+  3) 🔴 **같은 문장 안에서** 요구 — 2)만으로는 두 단어가 서로 다른 브랜드
+     얘기여도 통과한다. 2026-12-17 Aestura 오탐이 정확히 그랬다:
+       제목 "…미용기기 '리페라'와 속눈썹 브랜드…"  → 디바이스어(리페라 얘기)
+       요약 "에스트라가 …기획세트를 출시하였다"      → 출시어(에스트라 얘기)
+     제목과 요약은 애초에 다른 문장인데 한 덩어리로 합쳐 검사하고 있었다.
+  4) 🔴 자사 기기 제외 — 위 기사의 '리페라'는 **우리(셀퓨전씨) 디바이스
+     브랜드**다. 우리 출시 기사를 경쟁사 진출 신호로 읽고 있었다.
+     디바이스어·출시어가 걸린 그 문장이 자사 얘기면 넘긴다.
+
+3)·4)를 넣어도 과거 정탐은 하나도 안 잃는다(실측 2026-12-17:
+달바 4→4건 · 미샤 9→9건 · Missha 1→1건, Aestura 1→0건).
 """
 
 import logging
@@ -48,6 +59,40 @@ _RE_LAUNCH = re.compile(_LAUNCH_TERMS, re.I)
 # 디바이스가 아닌 '시술'을 말하는 기사. 울쎄라·슈링크는 병원 시술명이기도 해서
 # 이 말이 같이 있으면 가정용 기기 기사가 아니다.
 _RE_CLINIC = re.compile(r"피부과\s?시술|병원\s?시술|시술\s?받|의원|클리닉\s?방문", re.I)
+
+# 문장 경계. 한국어 기사 제목엔 마침표가 거의 없어서, 제목과 요약은
+# 경계로 쪼개기 전에 **원래 서로 다른 문장**으로 따로 넘긴다.
+_RE_SENT = re.compile(r"[.!?。]\s+|…")
+
+# 자사(셀퓨전씨·리페라) 표기. config.brands가 '페리페라' 같은 겹침까지 처리한
+# 패턴을 이미 들고 있으니 여기서 다시 적지 않는다(표를 복사하면 한쪽만 늙는다).
+def _self_patterns():
+    from config.brands import SELF_BRANDS, brand_mention_pattern
+    pats = []
+    for b in SELF_BRANDS:
+        pats.extend(p for p in brand_mention_pattern(b) if p)
+    return pats
+
+
+def _sentences(title: str, details: str) -> list[str]:
+    """제목과 요약을 각각 문장으로 쪼갠다. 둘을 이어 붙이지 않는다."""
+    out = []
+    for chunk in (title or "", details or ""):
+        for line in chunk.splitlines():          # 줄바꿈이 1차 경계
+            out.extend(x for x in _RE_SENT.split(line) if x and x.strip())
+    return out
+
+
+def _device_sentence(title: str, details: str, selfs: list) -> str:
+    """디바이스어와 출시어가 **한 문장 안에** 있고 그 문장이 자사 얘기가
+    아니면 그 문장을 돌려준다. 없으면 빈 문자열."""
+    for sent in _sentences(title, details):
+        if not (_RE_DEVICE.search(sent) and _RE_LAUNCH.search(sent)):
+            continue
+        if any(p.search(sent) for p in selfs):
+            continue                      # 우리 기기 출시 기사다
+        return sent
+    return ""
 
 # 1건부터 알린다. 2건으로 뒀더니 달바의 '90만원 미용기기 승부수'(실제 출시,
 # 3분기 누적 30억)가 안 잡혔다. 위 세 필터(primary + 디바이스어 + 출시어)가
@@ -89,12 +134,12 @@ def _candidates(session) -> list[dict]:
           AND a.published_date >= now() - (:days || ' days')::interval
     """), {"days": LOOKBACK_DAYS}).fetchall()
 
+    selfs = _self_patterns()
     agg: dict[str, dict] = {}
     for brand, title, details, d, url in rows:
-        blob = f"{title} {details}"
-        if not _RE_DEVICE.search(blob) or not _RE_LAUNCH.search(blob):
+        if _RE_CLINIC.search(f"{title} {details}"):
             continue
-        if _RE_CLINIC.search(blob):
+        if not _device_sentence(title, details, selfs):
             continue
         e = agg.setdefault(brand, {"brand": brand, "hits": 0, "sample": "", "url": "", "date": d})
         e["hits"] += 1

@@ -284,7 +284,10 @@ BRAND_KO_NAMES: dict[str, list[str]] = {
     "Zeroid":           ["제로이드"],
     "Beauty of Joseon": ["조선미녀"],
     "Celimax":          ["셀리맥스"],
-    "CellFusionC":      ["셀퓨전씨", "셀퓨전C", "셀퓨전시씨"],   # 자사
+    # 자사. '리페라'는 자사 뷰티기기 브랜드다(2026-08 론칭, 첫 제품 리페라 쿼드엑스).
+    # 없을 때 제목에 '리페라'만 적힌 기사가 자사로 안 잡혀 본문에 한 번 나온
+    # 경쟁사로 넘어갔다 — 12/16 신라면세점 기사 18건 중 2건(→Aestura·Dalba).
+    "CellFusionC":      ["셀퓨전씨", "셀퓨전C", "셀퓨전시씨", "리페라"],
 
     # ── 타겟 리스트 + 뷰티 디바이스 (261103) ──
     "AHC":               ["AHC", "에이에이치씨"],
@@ -428,6 +431,23 @@ def _is_distinctive(tok: str) -> bool:
     return len(t) >= (_MIN_KO_LEN if has_hangul else _MIN_LATIN_LEN)
 
 
+# 🔴 **다른 브랜드 이름 속에 통째로 박히는 한글 표기** — 아래 _tok_regex 주석대로
+# 한글은 앞뒤 경계를 안 잡는다. 그래서 짧은 표기가 더 긴 브랜드명 안에 들어 있으면
+# 그 브랜드 기사가 통째로 넘어온다.
+#   실측: '리페라'(자사 디바이스)는 '페리페라' 안에 있다 —
+#         id 7746 '[뷰티업계 이모저모] 페리페라, 가을 색조 신제품 5종 출시 外'가 걸렸다.
+# _AMBIGUOUS_KO로 빼면 자사 기사를 아예 못 잡으니, **그 단어 안에 있을 때만** 막는다.
+# (네이버 검색은 형태소 단위라 안 딸려온다 — 질의 '리페라' 30건 중 페리페라 0건, 실측.
+#  오염은 우리 글자대조에서만 난다.)
+#
+# 값은 '이 단어 안에 들어 있으면 우리 브랜드가 아니다'라는 **실제 낱말**을 적는다.
+# 정규식 조각을 직접 적지 않는 이유: '페리페라' 속 '리페라' 앞은 '페리'가 아니라
+# '페' 한 글자다. 손으로 접두사를 적으면 이렇게 틀린다(처음에 실제로 틀렸다).
+_KO_NOT_INSIDE = {
+    "리페라": ("페리페라",),      # 페리페라(색조 브랜드) 안에 '리페라'가 박혀 있다
+}
+
+
 def _tok_regex(t: str) -> str:
     import re
     parts = [re.escape(p) for p in re.split(r"[\s._-]+", t) if p]
@@ -436,7 +456,13 @@ def _tok_regex(t: str) -> str:
     body = r"[\s._-]*".join(parts)
     # 한글은 교착어라 조사가 바로 붙는다('메디큐브가','메디큐브는') — 뒤 경계 없음.
     if any("가" <= ch <= "힣" for ch in t):
-        return body
+        # 앞은 막을 수 있다. 뒤는 조사가 붙으니 못 막는다.
+        guards = ""
+        for whole in _KO_NOT_INSIDE.get(t.replace(" ", ""), ()):
+            i = whole.find(t)
+            if i > 0:                      # 그 낱말에서 표기 앞에 오는 글자들
+                guards += rf"(?<!{re.escape(whole[:i])})"
+        return guards + body
     return rf"(?<![0-9A-Za-z]){body}(?![0-9A-Za-z])"
 
 
