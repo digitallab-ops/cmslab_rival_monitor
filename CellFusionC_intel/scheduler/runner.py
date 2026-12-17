@@ -698,9 +698,18 @@ def job_score_snapshot() -> None:
         _mark_failed("score_snapshot", e)
 
 
+def _amazon_countries() -> int:
+    """아마존 수집 대상 나라 수. 잡 이름에 쓴다 — 손으로 적으면 늘 늦는다."""
+    try:
+        from signals.retail_ranking import AMAZON_SITES
+        return len(AMAZON_SITES)
+    except Exception:
+        return 0
+
+
 def job_retail_ranking() -> None:
-    """아마존 베스트셀러 리테일 랭킹 수집 (실판매 성과 = '잘 나간다' 신호). 주2회."""
-    logger.info("=== [주2회] 아마존 리테일 랭킹 수집 시작 ===")
+    """아마존 베스트셀러 리테일 랭킹 수집 (실판매 성과 = '잘 나간다' 신호). 매일."""
+    logger.info("=== [매일] 아마존 리테일 랭킹 수집 시작 (%d개국) ===", _amazon_countries())
     try:
         from signals.retail_ranking import run as run_retail
         r = run_retail()
@@ -1165,7 +1174,9 @@ def create_scheduler() -> BackgroundScheduler:
         job_retail_ranking,
         trigger=CronTrigger(hour=6, minute=20),
         id="retail_ranking",
-        name="[매일] 아마존 리테일 랭킹 수집(9개국)",
+        # 나라 수는 세어서 적는다. '9개국'이라고 박아 뒀더니 13개국이 된 뒤에도
+        # 로그가 9개국이라고 말했다 — 손으로 적은 숫자는 늘 늦는다.
+        name="[매일] 아마존 리테일 랭킹 수집(%d개국)" % _amazon_countries(),
         max_instances=1,
         coalesce=True,
     )
