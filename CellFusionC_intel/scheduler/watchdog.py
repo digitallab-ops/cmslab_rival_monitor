@@ -445,6 +445,86 @@ def check_data_freshness(session) -> list[dict]:
     return findings
 
 
+# ── 축 단위 신선도 ───────────────────────────────────────────────────────────
+# 🔴 **테이블이 살아 있다고 그 안이 다 살아 있는 건 아니다.**
+#
+# 위 check_data_freshness는 `SELECT MAX(period) FROM google_trends` 처럼
+# 테이블 전체의 최신 날짜만 본다. 그래서 2026-11-01 이후 JP 지역이 6주간
+# 한 줄도 안 들어왔는데도 GLOBAL·US가 매번 들어오는 바람에 MAX는 늘 어제였고,
+# 파수꾼은 끝까지 '정상'이라고 했다(2026-12-17에 사람이 직접 세어서 발견).
+# 원인은 지역 순서 고정 + 구글 429 누적이라 꼴찌 지역만 굶는 것이었다.
+#
+# 판정은 '오늘로부터 며칠'이 아니라 **'그 테이블의 최신 날짜로부터 며칠 뒤처졌나'**로
+# 한다. 주기가 긴 소스(월간 상표)까지 같은 자로 잴 수 있다.
+#
+# 🔴 **아무 축에나 걸면 안 된다.** 축은 두 종류다.
+#   정해둔 축  — 우리가 설정에 적어 둔 값(수집할 지역·국가·플랫폼). 빠지면 사고다.
+#   발견되는 축 — 데이터에서 자연히 생기는 값(영상 언어 등). 들쭉날쭉이 정상이다.
+# youtube_lang.lang으로 실측해 보니 발견형 축은 오탐이 10개 났다
+# (no·si·sv·nl·mr… 한두 번 스친 언어들). 그래서 정해둔 축만 본다.
+#
+# (그룹, 테이블, 축 컬럼, 시간 컬럼, 허용 뒤처짐(일), 담당 잡)
+_DATA_AXIS_MAX_LAG = (
+    ("구글 트렌드",        "google_trends",     "geo",            "period",         4, "google_trends"),
+    ("해외 리테일 랭킹",   "retail_rankings",   "country",        "capture_date",   7, "retail_ranking"),
+    ("소셜 지표",          "social_metrics",    "platform",       "captured_date",  3, None),
+    ("해외 상표",          "trademark_filings", "country",        "fetched_at",    45, "trademark"),
+    ("뉴스 수집기",        "news_articles",     "collector_type", "collected_at",   7, "daily_tier1"),
+)
+
+_AXIS_MIN_DAYS = 5     # 90일 중 이만큼은 들어온 축만 본다(한두 번 스친 값 제외)
+_AXIS_WINDOW_DAYS = 90
+
+
+def check_axis_freshness(session) -> list[dict]:
+    """테이블 안의 한 축만 멈춘 경우를 찾는다.
+
+    테이블 전체는 매일 갱신되므로 check_data_freshness는 절대 못 잡는 종류다.
+    없는 테이블/컬럼은 조용히 건너뛴다.
+    """
+    findings: list[dict] = []
+    for grp, tab, axis, tcol, limit, job in _DATA_AXIS_MAX_LAG:
+        try:
+            rows = session.execute(text(f"""
+                WITH t AS (
+                  SELECT MAX(({tcol} + interval '9 hours')::date) AS tmax
+                  FROM {DB_SCHEMA}.{tab}
+                ), a AS (
+                  SELECT COALESCE({axis}::text, '(없음)') AS k,
+                         MAX(({tcol} + interval '9 hours')::date) AS amax,
+                         COUNT(DISTINCT ({tcol} + interval '9 hours')::date) AS days
+                  FROM {DB_SCHEMA}.{tab}
+                  WHERE {tcol} >= now() - (:win || ' days')::interval
+                  GROUP BY 1
+                )
+                SELECT a.k, a.amax::text, (t.tmax - a.amax) AS behind, a.days,
+                       t.tmax::text
+                FROM a CROSS JOIN t
+                WHERE a.days >= :mind AND (t.tmax - a.amax) > :lim
+                ORDER BY behind DESC
+            """), {"win": _AXIS_WINDOW_DAYS, "mind": _AXIS_MIN_DAYS,
+                   "lim": limit}).fetchall()
+        except Exception:
+            session.rollback()          # 없는 테이블/컬럼 — 통과
+            continue
+        if not rows:
+            continue
+        tmax = rows[0][4]
+        body = " / ".join(f"`{k}` 마지막 {d}({b}일 뒤처짐)" for k, d, b, _n, _t in rows)
+        findings.append({
+            "type": "axis_stale",
+            "key": "data:axis:%s:%s" % (tab, ",".join(sorted(r[0] for r in rows))),
+            "title": f"{grp} — 일부만 멈춤 ({', '.join(r[0] for r in rows)})",
+            "detail": (f"`{tab}` 전체는 {tmax}까지 들어오는데 {body}. "
+                       f"테이블 단위로 보면 정상이라 일반 신선도 점검에는 안 걸린다 — "
+                       f"그 축만 조용히 죽은 것이다."),
+            "read": (f"해당 수집기가 이 축을 **실제로 호출하는지**, 호출했는데 빈 응답인지 "
+                     f"먼저 가를 것. 순서가 고정된 반복문이면 늘 뒤쪽이 레이트리밋에 굶는다"
+                     + (f" (담당 잡: {job})" if job else "")),
+        })
+    return findings
+
+
 # ── 자격·이용기간 만료 ───────────────────────────────────────────────────────
 # 🔴 **끊기고 나서 아는 것은 늦다.** 올리브영 MCP가 인증을 요구하기 시작했을 때
 # 7일을 몰랐고, KIPRIS 월 예산이 바닥났을 때 닷새를 몰랐다. 끝나는 날을 미리
@@ -764,6 +844,10 @@ def run_watchdog(agg: dict | None = None) -> int:
                 findings += check_data_freshness(session)
             except Exception as e:
                 logger.warning("데이터 신선도 체크 실패: %s", e)
+            try:
+                findings += check_axis_freshness(session)
+            except Exception as e:
+                logger.warning("축 단위 신선도 체크 실패: %s", e)
             try:
                 findings += check_credential_expiry(session)
             except Exception as e:

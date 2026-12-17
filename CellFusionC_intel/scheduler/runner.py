@@ -483,7 +483,12 @@ def job_google_trends() -> None:
     try:
         from signals.google_trends import run as run_gt
         r = run_gt()
-        logger.info("구글 트렌드 수집 완료: 행 %d (실패배치 %d)", r["rows"], r["failed"])
+        _empty = r.get("empty_geos") or []
+        # 지역 하나가 비어도 잡 자체를 실패로 적지는 않는다 — 나머지 지역은
+        # 실제로 수집했고, 실패로 적으면 check_job_runs까지 같이 울어 이중 알림이 된다.
+        # 이 꼴을 잡는 건 파수꾼의 **축 단위** 신선도 점검이다(check_axis_freshness).
+        logger.info("구글 트렌드 수집 완료: 행 %d (실패배치 %d)%s", r["rows"], r["failed"],
+                    (" · 🔴 빈 지역 " + ", ".join(_empty)) if _empty else "")
     except Exception as e:
         logger.warning("구글 트렌드 수집 스킵(pytrends/네트워크 확인): %s", e)
         _mark_failed("google_trends", e)     # 아래 급등 알림은 부수작업이라 안 센다
