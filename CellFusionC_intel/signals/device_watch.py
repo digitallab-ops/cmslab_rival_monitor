@@ -139,12 +139,15 @@ def _candidates(session) -> list[dict]:
     for brand, title, details, d, url in rows:
         if _RE_CLINIC.search(f"{title} {details}"):
             continue
-        if not _device_sentence(title, details, selfs):
+        sent = _device_sentence(title, details, selfs)
+        if not sent:
             continue
-        e = agg.setdefault(brand, {"brand": brand, "hits": 0, "sample": "", "url": "", "date": d})
+        e = agg.setdefault(brand, {"brand": brand, "hits": 0, "sample": "",
+                                   "url": "", "date": d, "sentence": ""})
         e["hits"] += 1
         if not e["sample"]:
             e["sample"], e["url"], e["date"] = title, url or "", d
+            e["sentence"] = sent
     return [v for v in agg.values() if v["hits"] >= MIN_HITS]
 
 
@@ -168,6 +171,8 @@ def run(notify: bool = True) -> dict:
             """), {"b": c["brand"], "h": c["hits"], "s": c["sample"][:300]})
         session.commit()
 
+        fresh = _ai_review(fresh)
+
         if fresh and notify:
             _notify_slack(fresh)
             session.execute(text(
@@ -181,6 +186,63 @@ def run(notify: bool = True) -> dict:
         session.close()
 
 
+def _ai_review(cands: list[dict]) -> list[dict]:
+    """슬랙에 올리기 전에 AI가 한 번 본다.
+
+    정책은 브랜드 후보 검증(web_verify.verify_brand)과 같다 —
+    **확신 있는 '아니오'만 막고, 모르면 통과시킨다.** 놓치는 비용이
+    헛알림 비용보다 크기 때문이다(MIN_HITS=1을 그래서 뒀다).
+    검수 자체가 실패해도 막지 않는다. 대신 알림에 '검증 못 함'이라고 적는다.
+
+    왜 붙였나 — 2026-12-17 Aestura 오탐. 코드 필터(문장 단위·자사 제외)로
+    그 건은 막았지만, '한 기사에 여러 브랜드가 섞여 기기의 임자가 뒤바뀌는'
+    꼴은 글자 규칙으로 다 못 막는다. 임자를 가리는 건 읽어야 아는 일이다.
+
+    여기서 막힌 브랜드는 notified_at이 안 찍히므로 다음 주에 다시 검수한다
+    (호출부 run() 참고). 일부러 그렇게 뒀다 — 기사가 90일 창에 남아 있는 동안
+    주 1회 LLM 한 콜을 더 쓰는 대신, 그 브랜드가 나중에 진짜로 기기를 내면
+    그때는 알림이 간다. 한 번 막고 영영 닫으면 그걸 놓친다.
+    """
+    if not cands:
+        return cands
+    try:
+        from signals.web_verify import verify_device_entry
+    except Exception as e:
+        logger.warning("검수 모듈 로드 실패 — 검수 없이 알림: %s", e)
+        return cands
+
+    kept, dropped = [], []
+    for c in cands:
+        try:
+            v = verify_device_entry(c["brand"], _ko_name(c["brand"]),
+                                    c.get("sentence") or "", c.get("sample") or "")
+        except Exception as e:
+            logger.warning("검수 실패(%s) — 그대로 알림: %s", c["brand"], e)
+            kept.append(c)
+            continue
+        c["_verdict"] = v.get("verdict", "unknown")
+        c["_reason"] = v.get("reason", "")
+        c["_owner"] = v.get("device_owner") or ""
+        if c["_verdict"] == "no":
+            dropped.append(c)
+        else:
+            kept.append(c)
+
+    for d in dropped:
+        logger.info("   🚫 AI 검수 탈락: %s — %s%s", d["brand"], d["_reason"],
+                    f" (기기 임자: {d['_owner']})" if d.get("_owner") else "")
+    logger.info("AI 검수: 알림 %d · 탈락 %d", len(kept), len(dropped))
+    return kept
+
+
+def _ko_name(brand: str) -> str:
+    try:
+        from config.brands import BRAND_KO_NAMES
+        return (BRAND_KO_NAMES.get(brand) or [""])[0]
+    except Exception:
+        return ""
+
+
 def _notify_slack(cands: list[dict]) -> None:
     try:
         from notifications.slack import _post, mention_prefix
@@ -192,6 +254,11 @@ def _notify_slack(cands: list[dict]) -> None:
     for c in sorted(cands, key=lambda x: -x["hits"])[:10]:
         lines.append(f"• *{c['brand']}* — 관련 기사 {c['hits']}건 ({c['date']})")
         lines.append(f"    ↳ {c['sample'][:90]}")
+        if c.get("_verdict") == "unknown":
+            lines.append("    🤖 AI 검수: *확인 못 함* — 직접 보셔야 합니다"
+                         + (f" ({c['_reason'][:70]})" if c.get("_reason") else ""))
+        elif c.get("_reason"):
+            lines.append(f"    🤖 AI 검수: 기기 출시 맞음 — {c['_reason'][:90]}")
         if c.get("url"):
             lines.append(f"    {c['url']}")
     _post({"text": "\n".join(lines)}, secondary=False)

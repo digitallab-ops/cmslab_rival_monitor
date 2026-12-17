@@ -204,6 +204,85 @@ def verify_brand(name: str, ko: str = "", samples: list = None) -> dict:
     return out
 
 
+_DEVICE_SYS = """너는 K-뷰티 경쟁사 모니터링 담당이다.
+"이 브랜드가 뷰티 디바이스(가정용 미용기기)를 실제로 내놨는가"만 판정하라.
+
+**기사 한 줄에 여러 브랜드가 섞여 있는 것이 가장 흔한 함정이다.**
+실제 사고: "신라면세점 K뷰티 단독 상품 확대, 미용기기 '리페라'와 속눈썹 브랜드…"
+라는 제목과 "에스트라가 …기획세트를 출시하였다"라는 요약이 한 기사에 있었다.
+기기를 낸 건 리페라(다른 회사)인데 에스트라가 기기를 냈다고 알림이 갔다.
+**그 문장에서 기기의 임자가 누구인지**를 먼저 보라. 묻고 있는 브랜드가 아니면 no다.
+
+verdict 중 하나:
+  yes     — 이 브랜드가 가정용 뷰티 디바이스를 출시했거나 출시한다고 밝혔다.
+  no      — 아니다. 다음이 전부 no다:
+            · 기기의 임자가 다른 브랜드·회사다
+            · 기기가 아니라 화장품·기획세트·입점·할인 얘기다
+            · 피부과 시술·병원 장비다(가정용이 아니다)
+            · 업계 동향·시장 전망 기사에 이름만 끼었다
+            · 전시회·팝업 참가, 판매 순위 기사다(출시가 아니다)
+  unknown — 근거만으로는 모르겠다. **검색 결과가 이 브랜드를 직접 다루지
+            않으면 반드시 unknown이다.** 지어내지 마라.
+
+놓치는 쪽이 헛알림보다 비싸다. 애매하면 no가 아니라 unknown이다.
+
+JSON으로만:
+{"verdict":"yes|no|unknown",
+ "device_owner":"그 문장에서 기기를 낸 주체 이름, 모르면 null",
+ "reason":"한 문장. 근거가 된 문장이나 검색 결과를 인용",
+ "confidence":"high|medium|low"}"""
+
+
+def verify_device_entry(brand: str, ko: str = "", sentence: str = "",
+                        title: str = "") -> dict:
+    """디바이스 진출 신호 검수. {verdict, reason, device_owner, evidence}.
+
+    브랜드 후보 검증(verify_brand)과 같은 정책을 따른다 —
+    **근거를 먼저 모으고 그 근거로만 판단하게 하고, 모르면 막지 않는다.**
+    검색·LLM이 실패하면 unknown이고, unknown은 통과시킨다(사람이 본다).
+    """
+    labels = [x for x in (brand, ko) if x]
+    try:
+        from config.brands import BRAND_KO_NAMES
+        for alias in (BRAND_KO_NAMES.get(brand) or [])[:1]:
+            if alias and alias not in labels:
+                labels.append(alias)
+    except Exception:
+        pass
+    if not labels:
+        return {"verdict": "unknown", "reason": "브랜드명 없음", "evidence": []}
+
+    ev = []
+    for lb in labels[:2]:
+        ev += search(f"{lb} 뷰티 디바이스", kinds=("news", "webkr"))
+        ev += search(f"{lb} 미용기기", kinds=("news", "webkr"))
+    if not ev:
+        return {"verdict": "unknown", "reason": "검색 결과 없음", "evidence": []}
+
+    # 검색이 이 브랜드를 실제로 다루는지 확인한다. 안 그러면 엉뚱한 결과를
+    # 끌어다 판정한다(verify_brand에서 'Haveblue'→'ACID BLUE 9'으로 겪었다).
+    if not _mentions_any(ev, labels):
+        return {"verdict": "unknown",
+                "reason": f"검색 결과에 '{brand}'를 다룬 내용이 없음 — 판단 보류",
+                "evidence": ev[:5]}
+
+    user = (f"묻는 브랜드: {brand}" + (f" (한국어 표기: {ko})" if ko else "") +
+            "\n\n== 알림을 띄운 기사 ==\n" +
+            (f"제목: {title}\n" if title else "") +
+            (f"걸린 문장: {sentence}\n" if sentence else "") +
+            "\n== 검색 결과 (뒷받침 근거) ==\n" +
+            "\n".join(f"- {e}" for e in ev[:12]))
+    out = _ask(_DEVICE_SYS, user)
+    v = (out.get("verdict") or "").strip().lower()
+    if v not in ("yes", "no", "unknown"):
+        return {"verdict": "unknown", "reason": "판정 실패", "evidence": ev[:5]}
+    return {"verdict": v,
+            "reason": (out.get("reason") or "").strip(),
+            "device_owner": (out.get("device_owner") or "").strip() or None,
+            "confidence": (out.get("confidence") or "").strip() or None,
+            "evidence": ev[:5]}
+
+
 _COUNTRY_SYS = """주어진 코드가 실제 나라를 가리키는지 판정하라.
 'global'·'null'·'other'·'unrelated'·'EMEA'·'LATAM' 같은 것은 나라가 아니다.
 
