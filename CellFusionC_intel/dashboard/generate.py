@@ -6221,6 +6221,7 @@ window.cssv = (function () {{
   <div class="tabbar-tabs">
     <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">브리핑</button>
     <button class="tab-btn" data-tab="brands" onclick="switchTab('brands')">경쟁사</button>
+    <button class="tab-btn" data-tab="product" onclick="switchTab('product')">제품·상표</button>
     <button class="tab-btn" data-tab="strategy" onclick="switchTab('strategy')">시장</button>
     <button class="tab-btn" data-tab="finance" onclick="switchTab('finance')">재무</button>
     <button class="tab-btn" data-tab="feed" onclick="switchTab('feed')">기록</button>
@@ -6320,23 +6321,7 @@ window.cssv = (function () {{
     <div class="eyebrow"><span class="lab">🪞 우리(셀퓨전씨) 위치</span><span class="rule"></span><span class="rt">경쟁사 대비 기준선</span></div>
     {self_position_html}
 
-    <!-- 분야 판세 — 어디가 붐비고 누가 아직 안 팔고 있나 -->
-    <div class="section" id="cx-field-landscape">
-      <div class="section-title">📊 분야 판세 <span class="section-sub">경쟁사가 어느 분야에 몰려 있고 어디까지 와 있나</span><span class="section-basis">📅 식약처 신고 기준</span></div>
-      {field_landscape_html}
-    </div>
-
     {competitor_tab_html}
-
-    <!-- 상표 제품 추측 + 전성분 (근거 접힘에서 승격 — 잘 보이게) -->
-    <div class="section" id="cx-ev-tm">
-      <div class="section-title">🪧 해외 상표 출원 · 제품 추측 <span class="section-sub">미국·일본 출원 조합으로 어떤 제품·전략인지 판독(추측)</span><span class="section-basis">📅 최근 18개월({_bden(547)}~{_bt}) 출원분</span></div>
-      {trademark_html}
-    </div>
-    <div class="section">
-      <div class="section-title">🧴 제품 전성분 인텔 <span class="section-sub">전성분→핵심성분·효능→셀퓨전씨 대응각</span></div>
-      {ingredient_intel_html}
-    </div>
 
     <!-- 근거 자료: cross-brand 원자료 상세표(기본 접힘) -->
     <details class="evidence-fold">
@@ -6369,6 +6354,31 @@ window.cssv = (function () {{
       </div>
       <div id="insight-grid" style="display:none"></div>
     </details>
+  </div>
+
+  <!-- ===== 탭: 제품·상표 ===== -->
+  <!-- 경쟁사 탭 하나가 "누가"와 "무엇"을 같이 담고 있어서 한참 스크롤해야 했다.
+       (실측: 펼쳐진 마크업 65KB — 다음으로 긴 탭의 3배. 제품 줄 85 · 상표 판독 48)
+       브랜드 축(신규후보·우리위치·리더보드·근거접힘)은 경쟁사에 두고,
+       제품 축 세 덩어리를 이리로 옮긴다. 마크업만 이동했다 — 이 세 렌더 함수는
+       스크립트·스타일 블록을 안 뿜고 CSS도 #tab-brands에 안 묶여 있다. -->
+  <div class="tab-panel" id="tab-product">
+    <!-- 분야 판세 — 어디가 붐비고 누가 아직 안 팔고 있나 -->
+    <div class="section" id="cx-field-landscape">
+      <div class="section-title">📊 분야 판세 <span class="section-sub">경쟁사가 어느 분야에 몰려 있고 어디까지 와 있나</span><span class="section-basis">📅 식약처 신고 기준</span></div>
+      {field_landscape_html}
+    </div>
+
+    <!-- 상표 제품 추측 + 전성분 (근거 접힘에서 승격 — 잘 보이게) -->
+    <div class="section" id="cx-ev-tm">
+      <div class="section-title">🪧 해외 상표 출원 · 제품 추측 <span class="section-sub">미국·일본 출원 조합으로 어떤 제품·전략인지 판독(추측)</span><span class="section-basis">📅 최근 18개월({_bden(547)}~{_bt}) 출원분</span></div>
+      {trademark_html}
+    </div>
+    <div class="section">
+      <div class="section-title">🧴 제품 전성분 인텔 <span class="section-sub">전성분→핵심성분·효능→셀퓨전씨 대응각</span></div>
+      {ingredient_intel_html}
+    </div>
+
   </div>
 
   <!-- ===== 탭: 우리 관점 ===== -->
@@ -6933,8 +6943,8 @@ function switchTab(name) {{
 }}
 
 // ── 탭 안 목차 ────────────────────────────────────────────────────────────
-// 경쟁사 탭은 섹션이 8개인데 한 줄로 쌓여 있어 한참 스크롤해야 하고 지금 어디쯤인지
-// 알 수가 없었다. 섹션이 3개 이상인 탭에만 목차를 띄우고 현재 섹션을 표시한다.
+// 섹션이 여럿 쌓인 탭은 한참 스크롤해야 하고 지금 어디쯤인지 알 수가 없었다.
+// 접힘 밖 섹션이 3개 이상인 탭에만 목차를 띄우고 현재 섹션을 표시한다.
 var _tocObs = null;
 function buildToc(tab) {{
   var box = document.getElementById('toc');
@@ -6942,12 +6952,16 @@ function buildToc(tab) {{
   if (_tocObs) {{ _tocObs.disconnect(); _tocObs = null; }}
   var panel = document.getElementById('tab-' + tab);
   // 깊이를 가리지 않고 찾는다. ':scope > .section'으로 두면 한 단계 안쪽에 있는
-  // 섹션을 놓친다 — 경쟁사 탭은 8개 중 6개가 그래서 2개만 잡혔고, 문턱(3개)에
-  // 못 미쳐 목차가 통째로 안 떴다. 섹션 안의 섹션은 중복되니 제외한다.
+  // 섹션을 놓친다. 섹션 안의 섹션은 중복이니 제외한다.
+  // 🔴 <details> 안쪽도 제외한다. 경쟁사 탭을 '경쟁사/제품·상표'로 쪼갠 뒤 그 탭에
+  //    남은 섹션 6개가 전부 '근거 자료' 접힘 속이라, 목차를 눌러도 닫힌 접힘으로
+  //    점프해 아무 데도 안 가는 상태가 됐다. 접힘은 '필요할 때 펼치기'로 일부러
+  //    숨긴 부록이니 목차에 올리지 않는다. 결과: 그 탭은 목차가 안 뜬다(섹션 0개).
   var all = panel ? panel.querySelectorAll('.section') : [];
   var secs = Array.prototype.filter.call(all, function(el) {{
     var pa = el.parentElement;
     while (pa && pa !== panel) {{
+      if (pa.tagName === 'DETAILS') return false;
       if (pa.classList && pa.classList.contains('section')) return false;
       pa = pa.parentElement;
     }}
