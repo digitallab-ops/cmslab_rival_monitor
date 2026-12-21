@@ -478,7 +478,11 @@ def job_naver_consensus() -> None:
 
 
 def job_google_trends() -> None:
-    """구글 트렌드(글로벌 수요) 수집 + 강한 검색 급등 Slack 알림. 주3회."""
+    """구글 트렌드 수집 + 강한 검색 급등 Slack 알림.
+
+    주3회지만 **회차마다 지역 하나씩**이라 지역당 주 1회다(GEO_DAY).
+    'today 3-m'이라 한 번 받으면 90일치가 채워져 주 1회로 충분하다.
+    """
     logger.info("=== [주3회] 구글 트렌드 수집 시작 ===")
     try:
         from signals.google_trends import run as run_gt
@@ -487,8 +491,15 @@ def job_google_trends() -> None:
         # 지역 하나가 비어도 잡 자체를 실패로 적지는 않는다 — 나머지 지역은
         # 실제로 수집했고, 실패로 적으면 check_job_runs까지 같이 울어 이중 알림이 된다.
         # 이 꼴을 잡는 건 파수꾼의 **축 단위** 신선도 점검이다(check_axis_freshness).
-        logger.info("구글 트렌드 수집 완료: 행 %d (실패배치 %d)%s", r["rows"], r["failed"],
+        logger.info("구글 트렌드 수집 완료: %s · 행 %d (실패배치 %d)%s",
+                    ", ".join(r.get("geos") or []), r["rows"], r["failed"],
                     (" · 🔴 빈 지역 " + ", ".join(_empty)) if _empty else "")
+        # 회차당 지역이 하나라 '한 지역이 비었다'는 곧 '이번 회차가 통째로 비었다'다.
+        # 예전(3개 지역)엔 하나쯤 비어도 나머지가 들어왔지만 이제는 아니다.
+        if not r["rows"]:
+            logger.warning("구글 트렌드 이번 회차 **한 행도 못 받았다**(%s). "
+                           "다음 차례는 일주일 뒤 — 파수꾼 축 점검이 잡는다.",
+                           ", ".join(r.get("geos") or []) or "지역 미상")
     except Exception as e:
         logger.warning("구글 트렌드 수집 스킵(pytrends/네트워크 확인): %s", e)
         _mark_failed("google_trends", e)     # 아래 급등 알림은 부수작업이라 안 센다
@@ -696,6 +707,29 @@ def job_score_snapshot() -> None:
     except Exception as e:
         logger.warning("스코어 스냅샷 스킵: %s", e)
         _mark_failed("score_snapshot", e)
+
+
+def _trends_days() -> str:
+    """구글 트렌드 수집 요일. 지역 배정표(GEO_DAY)에서 뽑는다.
+
+    손으로 'mon,wed,fri'라고 적어 두면 배정표를 고쳤을 때 조용히 어긋난다 —
+    요일은 셋인데 지역이 넷이 되면 한 지역이 영영 안 받히는 식이다.
+    """
+    try:
+        from signals.google_trends import _geo_days
+        return _geo_days()
+    except Exception:
+        return "mon,wed,fri"
+
+
+def _trends_geo_label() -> str:
+    """잡 이름에 쓸 '월=GLOBAL · 수=US · 금=JP' 문자열."""
+    try:
+        from signals.google_trends import GEO_DAY, GEOS
+        ko = ("월", "화", "수", "목", "금", "토", "일")
+        return " · ".join("%s=%s" % (ko[i], GEOS[GEO_DAY[i]]) for i in sorted(GEO_DAY))
+    except Exception:
+        return "회차당 1개 지역"
 
 
 def _amazon_countries() -> int:
@@ -1065,12 +1099,14 @@ def create_scheduler() -> BackgroundScheduler:
         coalesce=True,
     )
 
-    # 월·수·금 07:20 KST — 구글 트렌드(글로벌 수요) 수집 + 검색 급등 알림.
+    # 07:20 KST — 구글 트렌드 수집 + 검색 급등 알림.
+    # 요일은 손으로 적지 않는다. 한 회차에 지역 하나만 받으므로 요일과 지역이
+    # 1:1로 묶여 있고, 둘이 어긋나면 그 지역이 조용히 굶는다(GEO_DAY가 단일 출처).
     scheduler.add_job(
         job_google_trends,
-        trigger=CronTrigger(day_of_week="mon,wed,fri", hour=7, minute=20),
+        trigger=CronTrigger(day_of_week=_trends_days(), hour=7, minute=20),
         id="google_trends",
-        name="[주3회] 구글 트렌드(글로벌) 수집·급등감지",
+        name="[주3회] 구글 트렌드 수집·급등감지(%s)" % _trends_geo_label(),
         max_instances=1,
         coalesce=True,
     )

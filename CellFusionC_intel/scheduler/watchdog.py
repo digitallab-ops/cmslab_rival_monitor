@@ -464,8 +464,16 @@ def check_data_freshness(session) -> list[dict]:
 # (no·si·sv·nl·mr… 한두 번 스친 언어들). 그래서 정해둔 축만 본다.
 #
 # (그룹, 테이블, 축 컬럼, 시간 컬럼, 허용 뒤처짐(일), 담당 잡)
+# 🔴 구글 트렌드 임계가 4일에서 8일로 늘어난 건 느슨해진 게 아니라 **수집
+# 체계가 바뀌어서**다. 세 지역을 한 회차에 받다가, 429 때문에 회차당 지역
+# 하나로 바꿨다(GEO_DAY). 지역당 주 1회가 되면 정상 운영에서도 축 뒤처짐이
+# 생긴다 — 아래는 실측이 아니라 **계산**이다(sim: 9주 관측):
+#     정상 운영      축 뒤처짐 최대  5일 (GLOBAL 4 · US 5 · JP 5)
+#     한 회차 결측   축 뒤처짐 최대 12일
+# 4일로 두면 매주 정상인데도 울고, 12일로 두면 진짜 결측을 놓친다. 그 사이인
+# 8일로 잡는다. 수집 요일(GEO_DAY)을 바꾸면 이 숫자도 다시 계산해야 한다.
 _DATA_AXIS_MAX_LAG = (
-    ("구글 트렌드",        "google_trends",     "geo",            "period",         4, "google_trends"),
+    ("구글 트렌드",        "google_trends",     "geo",            "period",         8, "google_trends"),
     ("해외 리테일 랭킹",   "retail_rankings",   "country",        "capture_date",   7, "retail_ranking"),
     ("소셜 지표",          "social_metrics",    "platform",       "captured_date",  3, None),
     ("해외 상표",          "trademark_filings", "country",        "fetched_at",    45, "trademark"),
