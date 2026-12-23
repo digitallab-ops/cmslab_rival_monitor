@@ -807,6 +807,38 @@ async def api_explore_csv(request: Request,
 _COMPANY_SCOPES = {"monitored", "cosmetic"}
 
 
+@app.get("/api/signals")
+async def api_signals(request: Request):
+    """신호등 — 잡 30개와 데이터 축의 현재 상태. **관리자 전용.**
+
+    왜 HTML에 미리 구워 넣지 않고 매번 조회하나 — 대시보드 HTML은 하루 몇 번
+    재생성된다. 상태를 거기 구워 넣으면 **화면에 뜬 초록이 몇 시간 전 것**이
+    된다. 수집이 멈춘 걸 보려고 여는 화면이 멈춘 값을 보여주면 안 된다.
+
+    관리자 전용인 이유는 비밀이라서가 아니라, 운영 상태를 아는 사람만 보는
+    게 맞아서다. 비관리자에겐 데이터를 **내려보내지 않는다**(화면에서 숨기는
+    방식이면 소스만 봐도 다 보인다).
+    """
+    if not _admin_ok(request=request):
+        return JSONResponse({"error": "unauthorized"}, status_code=403)
+
+    def _build():
+        from scheduler import health
+        from storage.models import get_session
+        se = get_session()
+        try:
+            return health.summary(se)
+        finally:
+            se.close()
+
+    try:
+        data = await asyncio.to_thread(_build)
+    except Exception as e:
+        logger.warning("신호등 조회 실패: %s", e)
+        return JSONResponse({"error": "신호등을 읽지 못했습니다: %s" % e}, status_code=500)
+    return JSONResponse(data)
+
+
 @app.get("/api/finance/csv")
 async def api_finance_csv(request: Request):
     """재무 전체 내려받기 — 엑셀 파일(.xlsx).

@@ -575,6 +575,47 @@ def get_search_spikes(scope: str = "all") -> dict:
         s.close()
 
 
+@rival_mcp.tool()
+def get_system_status(only_problems: bool = True) -> dict:
+    """
+    수집 신호등 — 지금 이 순간 수집기 30개가 제대로 돌고 있는지.
+
+    "수집 잘 돌아가?" "요즘 빠진 데이터 있어?" "상태 어때?" 류 질문용.
+    대시보드 '점검' 탭과 **같은 판정**을 쓴다(scheduler/health.py 가 단일 출처).
+
+    색: 🟢 제때 돌았고 양도 평소치 · 🟡 양이 평소의 60% 미만(절반만 성공) ·
+        🔴 기한 내 안 돌았거나 실패 · ⬜ 판정 대상 아님.
+    수집 잡이 멈추면 그날 데이터는 영영 안 돌아오고(지나간 랭킹은 소급 수집 불가),
+    가공 잡은 다시 돌리면 복구된다 — 그래서 급이 다르다.
+
+    only_problems: True면 🔴🟡만(기본). False면 30개 전부.
+    """
+    from scheduler import health
+    s = get_session()
+    try:
+        d = health.summary(s)
+    finally:
+        s.close()
+    rows = d["rows"] if not only_problems else [
+        r for r in d["rows"] if r["color"] in ("red", "yellow")]
+    c = d["counts"]
+    return {
+        "available": True,
+        "overall": {"red": c["red"], "yellow": c["yellow"],
+                    "grey": c["grey"], "green": c["green"], "total": len(d["rows"])},
+        "headline": ("문제 없음 — 전부 정상" if not c["red"] and not c["yellow"]
+                     else "손봐야 할 것 %d건(🔴%d · 🟡%d)"
+                          % (c["red"] + c["yellow"], c["red"], c["yellow"])),
+        "items": [{"이름": r["label"], "잡": r["job_id"],
+                   "색": {"red": "🔴", "yellow": "🟡",
+                          "green": "🟢", "grey": "⬜"}[r["color"]],
+                   "종류": "수집" if r["is_collect"] else "가공",
+                   "상태": r["headline"], "양": r["volume"] or ""} for r in rows],
+        "note": ("수집 잡이 🔴면 그날 데이터는 복구가 안 된다. "
+                 "가공 잡은 다시 돌리면 된다."),
+    }
+
+
 # ── 올리브영 국내 채널 (원격 채널 MCP 라이브 프록시) ──────────────────────────
 # 대시보드는 oliveyoung_rankings 테이블(스케줄러 적재)을 쓰지만, 챗봇은 리뷰·인사이트
 # 등 미적재 데이터까지 최신으로 답해야 해 원격 채널 MCP를 실시간 프록시한다.

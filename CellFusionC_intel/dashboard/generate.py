@@ -3664,9 +3664,16 @@ a:hover { color: var(--gold); }
 .mast .clk { font-family:var(--mono); font-size: 14px; color:var(--lo); letter-spacing:.06em; }
 
 /* segmented tabs (골드 언더라인) */
-.tabbar-tabs { display:flex; gap:2px; }
+/* 🔴 탭이 9개다. flex 기본값은 nowrap 이라 좁은 화면에서 버튼이 찌그러지거나
+   화면 밖으로 밀려 나간다 — '점검' 탭을 더하면서 실제로 그 선을 넘었다.
+   줄바꿈 대신 가로 스크롤로 둔다(줄바꿈하면 탭 바 높이가 들쭉날쭉해져
+   아래 본문이 위아래로 튄다). 스크롤바는 숨기고 버튼은 안 찌그러지게 고정. */
+.tabbar-tabs { display:flex; gap:2px; overflow-x:auto; -webkit-overflow-scrolling:touch;
+  scrollbar-width:none; -ms-overflow-style:none; }
+.tabbar-tabs::-webkit-scrollbar { display:none; }
 .tab-btn { position:relative; font-family:var(--mono); font-size: 13px; letter-spacing:.13em; background:none;
-  border:none; color:var(--lo); padding:11px 16px; cursor:pointer; text-transform:uppercase; }
+  border:none; color:var(--lo); padding:11px 16px; cursor:pointer; text-transform:uppercase;
+  white-space:nowrap; flex:0 0 auto; }
 .tab-btn:hover { color:var(--mid); }
 .tab-btn.active { color:var(--hi); }
 .tab-btn.active::after { content:""; position:absolute; left:14px; right:14px; bottom:-1px; height:2px;
@@ -6227,6 +6234,7 @@ window.cssv = (function () {{
     <button class="tab-btn" data-tab="feed" onclick="switchTab('feed')">기록</button>
     <button class="tab-btn" data-tab="search" onclick="switchTab('search')">검색</button>
     <button class="tab-btn" data-tab="data" onclick="switchTab('data')">데이터</button>
+    <button class="tab-btn" data-tab="signals" onclick="switchTab('signals')">점검</button>
   </div>
   <button class="admin-unlock" id="admin-unlock" onclick="adminUnlock()">🔒 관리자</button>
   <div class="period-row" id="admin-bar" style="display:none">
@@ -6450,6 +6458,25 @@ window.cssv = (function () {{
   </div>
 
   <!-- ===== 탭: 데이터 (기획팀 전체 조회·내려받기) ===== -->
+  <!-- ===== 탭: 점검 (신호등) =====
+       30개 잡과 데이터 축의 지금 상태. **서버에서 매번 조회한다** — 대시보드
+       HTML은 하루 몇 번만 다시 구워지므로, 여기 상태를 구워 넣으면 '멈춘 걸
+       보려고 연 화면이 멈춘 값'을 보여주게 된다. 관리자만 데이터를 받는다. -->
+  <div class="tab-panel" id="tab-signals">
+    <div class="section">
+      <h2 class="sec-title" id="sec-signals">수집 신호등</h2>
+      <p class="sec-sub">
+        🟢 제때 돌았고 양도 평소치 · 🟡 돌긴 했는데 양이 평소의 60% 미만 ·
+        🔴 기한 내 안 돌았거나 실패 · ⬜ 판정 대상 아님<br>
+        <b>수집</b> 잡이 멈추면 그날 데이터는 영영 안 돌아옵니다(지나간 랭킹은 소급 수집 불가).
+        <b>가공</b> 잡은 멈춰도 다시 돌리면 복구됩니다 — 그래서 같은 '안 돎'이라도 급을 나눕니다.
+      </p>
+      <div id="sig-summary" class="sig-summary"></div>
+      <div id="sig-body"><p class="muted">불러오는 중…</p></div>
+      <p class="muted" id="sig-foot"></p>
+    </div>
+  </div>
+
   <div class="tab-panel" id="tab-data">
     {_DX_STYLE}
     <div class="section" id="dx">
@@ -6937,10 +6964,96 @@ function switchTab(name) {{
   if (name === 'data' && window.dxInit) {{ window.dxInit(); }}
   // 검색은 90일 전체를 훑는다 — 기사 배열이 기본으로 안 실리므로 첫 진입 때 받는다
   if (name === 'search' && window.ensureSearchBase) {{ window.ensureSearchBase(); }}
+  // 신호등은 들어올 때마다 다시 받는다. 캐시하면 '멈춘 걸 보려고 연 화면'이 멈춘다.
+  if (name === 'signals' && window.sigLoad) {{ window.sigLoad(); }}
   try {{ window.dispatchEvent(new Event('resize')); }} catch (e) {{}}
   window.scrollTo({{ top: 0, behavior: 'smooth' }});
   buildToc(name);
 }}
+
+// ── 신호등 ────────────────────────────────────────────────────────────────
+// 서버(/api/signals)가 판정까지 끝내서 준다. 여기서는 색만 칠한다 —
+// 같은 판정을 슬랙봇도 써야 해서 규칙을 화면에 두면 두 벌이 되고, 두 벌은
+// 반드시 어긋난다(scheduler/health.py 가 단일 출처다).
+function sigEsc(s) {{
+  return String(s == null ? '' : s).replace(/[&<>"]/g, function(c) {{
+    return {{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c];
+  }});
+}}
+var SIG_ICON = {{red:'🔴', yellow:'🟡', green:'🟢', grey:'⬜'}};
+var SIG_BG   = {{red:'#fdecea', yellow:'#fff6e0', green:'transparent', grey:'transparent'}};
+
+function sigRender(d) {{
+  var sum = document.getElementById('sig-summary');
+  var body = document.getElementById('sig-body');
+  var foot = document.getElementById('sig-foot');
+  var c = (d && d.counts) || {{}};
+  var rows = (d && d.rows) || [];
+  sum.innerHTML =
+    '<span style="font-size:20px;font-weight:700">' +
+    '🔴 ' + (c.red || 0) + ' &nbsp; 🟡 ' + (c.yellow || 0) +
+    ' &nbsp; ⬜ ' + (c.grey || 0) + ' &nbsp; 🟢 ' + (c.green || 0) + '</span>' +
+    '<span class="muted"> &nbsp;/ 전체 ' + rows.length + '개</span>';
+
+  function table(list, title) {{
+    if (!list.length) return '';
+    var h = '<h3 style="margin:18px 0 6px">' + title + ' <span class="muted">(' +
+            list.length + ')</span></h3>' +
+            '<table class="tbl" style="width:100%;border-collapse:collapse">' +
+            '<thead><tr>' +
+            '<th style="text-align:left;width:34px"></th>' +
+            '<th style="text-align:left">항목</th>' +
+            '<th style="text-align:left">상태</th>' +
+            '<th style="text-align:left">양</th>' +
+            '</tr></thead><tbody>';
+    list.forEach(function(r) {{
+      h += '<tr style="background:' + (SIG_BG[r.color] || 'transparent') + '">' +
+           '<td style="font-size:15px">' + (SIG_ICON[r.color] || '') + '</td>' +
+           '<td><b>' + sigEsc(r.label) + '</b><br>' +
+           '<span class="muted" style="font-size:11px">' + sigEsc(r.job_id) +
+           ' · 주기 ' + (r.cadence_days ? r.cadence_days + '일' : '미상') + '</span></td>' +
+           '<td>' + sigEsc(r.headline) +
+           (r.detail ? '<br><span class="muted" style="font-size:11px">' +
+                       sigEsc(r.detail) + '</span>' : '') + '</td>' +
+           '<td class="muted" style="font-size:12px">' + sigEsc(r.volume || '') + '</td>' +
+           '</tr>';
+    }});
+    return h + '</tbody></table>';
+  }}
+  body.innerHTML =
+    table(rows.filter(function(r) {{ return r.is_collect; }}),
+          '수집 — 멈추면 그날 데이터가 영영 안 돌아옵니다') +
+    table(rows.filter(function(r) {{ return !r.is_collect; }}),
+          '가공 — 멈춰도 다시 돌리면 복구됩니다');
+  foot.textContent = '조회 시각 ' + new Date().toLocaleString('ko-KR') +
+                     ' · 탭에 들어올 때마다 서버에서 다시 받습니다';
+}}
+
+window.sigLoad = function() {{
+  var body = document.getElementById('sig-body');
+  var sum = document.getElementById('sig-summary');
+  if (!body) return;
+  body.innerHTML = '<p class="muted">불러오는 중…</p>';
+  fetch('/api/signals', {{credentials: 'same-origin'}})
+    .then(function(r) {{
+      if (r.status === 403) throw new Error('403');
+      return r.json();
+    }})
+    .then(function(d) {{
+      if (d && d.error) throw new Error(d.error);
+      sigRender(d);
+    }})
+    .catch(function(e) {{
+      sum.innerHTML = '';
+      if (String(e).indexOf('403') >= 0) {{
+        body.innerHTML = '<p>운영 상태는 관리자만 봅니다. ' +
+          '<button onclick="adminLogin(function(){{window.sigLoad();}})">관리자 로그인</button></p>';
+      }} else {{
+        body.innerHTML = '<p class="muted">신호등을 불러오지 못했습니다 — ' +
+                         sigEsc(e) + '</p>';
+      }}
+    }});
+}};
 
 // ── 탭 안 목차 ────────────────────────────────────────────────────────────
 // 섹션이 여럿 쌓인 탭은 한참 스크롤해야 하고 지금 어디쯤인지 알 수가 없었다.

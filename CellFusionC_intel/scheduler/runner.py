@@ -381,6 +381,7 @@ def job_search_trends() -> None:
         from signals.naver_trends import run as run_search_trends
         r = run_search_trends(days=120)
         logger.info("검색 트렌드 수집 완료: 그룹 %d / 행 %d", r["groups"], r["rows"])
+        _mark_rows("search_trends", r["rows"])
     except Exception as e:
         logger.warning("검색 트렌드 수집 스킵(자격증명/네트워크 확인): %s", e)
         _mark_failed("search_trends", e)
@@ -393,6 +394,7 @@ def job_export_stats() -> None:
         from signals.export_stats import run as run_export_stats
         r = run_export_stats()
         logger.info("수출통계 수집 완료: 행 %d", r["rows"])
+        _mark_rows("export_stats", r["rows"])
     except Exception as e:
         logger.warning("수출통계 수집 스킵(DATA_GO_KR_KEY/네트워크 확인): %s", e)
         _mark_failed("export_stats", e)
@@ -457,6 +459,7 @@ def job_watch_scoreboard() -> None:
             se.close()
         logger.info("적중표 완료: 신규 %d건 · 맞음 %d · 빗나감 %d · 잠정 %d",
                     ex["saved"], sc["hit"], sc["miss"], sc["progress"])
+        _mark_rows("watch_scoreboard", ex["saved"])
     except Exception as e:
         logger.warning("적중표 스킵: %s", e)
 
@@ -473,6 +476,7 @@ def job_naver_consensus() -> None:
         r = run_cons()
         logger.info("컨센서스 수집 완료: 회사 %d / %d행 / 추정 %d",
                     r["companies"], r["rows"], r["estimates"])
+        _mark_rows("naver_consensus", r["rows"])
     except Exception as e:
         logger.warning("컨센서스 수집 스킵(네이버 응답 확인): %s", e)
 
@@ -494,6 +498,7 @@ def job_google_trends() -> None:
         logger.info("구글 트렌드 수집 완료: %s · 행 %d (실패배치 %d)%s",
                     ", ".join(r.get("geos") or []), r["rows"], r["failed"],
                     (" · 🔴 빈 지역 " + ", ".join(_empty)) if _empty else "")
+        _mark_rows("google_trends", r["rows"])
         # 회차당 지역이 하나라 '한 지역이 비었다'는 곧 '이번 회차가 통째로 비었다'다.
         # 예전(3개 지역)엔 하나쯤 비어도 나머지가 들어왔지만 이제는 아니다.
         if not r["rows"]:
@@ -592,6 +597,7 @@ def job_mfds_items() -> None:
         new = r.get("new_items", [])
         logger.info("식약처 수집 완료: %d건 훑어 %d건 매칭(신규 %d)",
                     r["scanned"], r["matched"], r["new"])
+        _mark_rows("mfds_items", r["matched"])
         if new:
             _notify_new_mfds(new[:8])
     except Exception as e:
@@ -608,6 +614,7 @@ def job_trademark() -> None:
         new = r.get("new_filings", [])
         logger.info("해외상표 수집 완료: 저장 %d(자기출원 %d · 신규 %d)",
                     r["saved"], r.get("own", 0), len(new))
+        _mark_rows("trademark", r["saved"])
         if new:
             _notify_new_trademarks(new[:8])
     except Exception as e:
@@ -651,6 +658,7 @@ def job_trademark_kr() -> None:
         logger.info("국내상표 완료: 브랜드 %d · 출원 %d(신규 %d) · 지정상품 %d · 확인대기 %d",
                     r.get("brands", 0), r.get("filings", 0), r.get("new", 0),
                     r.get("goods", 0), r.get("pending", 0))
+        _mark_rows("trademark_kr", r.get("goods", 0))
         if r.get("quota_exhausted"):
             # 조용히 넘기면 '이 브랜드는 출원이 없구나'로 오해한다.
             logger.warning("KIPRIS 월 호출 예산 소진 — 남은 %d개 브랜드는 다음 회차: %s",
@@ -702,6 +710,7 @@ def job_score_snapshot() -> None:
         try:
             n = snapshot_now(s)
             logger.info("스코어 스냅샷 완료: %d개 브랜드", n)
+            _mark_rows("score_snapshot", n)
         finally:
             s.close()
     except Exception as e:
@@ -749,6 +758,7 @@ def job_retail_ranking() -> None:
         r = run_retail()
         logger.info("리테일 랭킹 수집 완료: 저장 %d(모니터링 %d) · 브랜드 %d",
                     r.get("captured", 0), r.get("monitored", 0), len(r.get("by_brand", {})))
+        _mark_rows("retail_ranking", r.get("captured", 0))
         ping_dashboard_refresh()
     except Exception as e:
         logger.warning("리테일 랭킹 수집 스킵(네트워크/차단 확인): %s", e)
@@ -775,6 +785,7 @@ def job_ingredient_intel() -> None:
         r = run_ing()
         logger.info("전성분 인텔 완료: %d개(실측 %d·추정 %d)",
                     r.get("enriched", 0), r.get("real", 0), r.get("estimated", 0))
+        _mark_rows("ingredient_intel", r.get("enriched", 0))
         ping_dashboard_refresh()
     except Exception as e:
         logger.warning("전성분 인텔 스킵: %s", e)
@@ -788,6 +799,7 @@ def job_youtube_buzz() -> None:
         r = run_buzz()
         logger.info("유튜브 버즈 보정: 대상중 %d건 수집(이미완료 %d)",
                     r.get("collected", 0), r.get("skipped", 0))
+        _mark_rows("youtube_buzz", r.get("collected", 0))
     except Exception as e:
         logger.warning("유튜브 버즈 보정 스킵: %s", e)
         _mark_failed("youtube_buzz", e)
@@ -836,6 +848,7 @@ def job_self_collection() -> None:
                 except Exception as e:
                     logger.warning("자사 수집 오류 [%s/%s]: %s", brand, country, e)
         logger.info("자사 수집 완료: 신규 %d건", saved)
+        _mark_rows("self_collection", saved)
         ping_dashboard_refresh()
     except Exception as e:
         logger.warning("자사 수집 스킵: %s", e)
@@ -850,6 +863,7 @@ def job_oliveyoung_ranking() -> None:
         logger.info("올영 랭킹 수집 완료: 저장 %d · 모니터링 %d · 자사 %d · 브랜드 %d",
                     r.get("captured", 0), r.get("monitored", 0),
                     r.get("ours", 0), len(r.get("brands", {})))
+        _mark_rows("oliveyoung_ranking", r.get("captured", 0))
         ping_dashboard_refresh()
     except Exception as e:
         logger.warning("올영 랭킹 수집 스킵(원격 MCP/네트워크 확인): %s", e)
@@ -927,17 +941,73 @@ def _prune_collection_runs(session, keep_days: int = 90) -> None:
 
 
 def _on_job_error(event) -> None:
-    """잡이 예기치 않게 크래시하면 AI 파수꾼이 traceback 원인·수정방향 진단→슬랙."""
+    """잡이 예기치 않게 크래시하면 AI 파수꾼이 traceback 원인·수정방향 진단→슬랙.
+
+    🔴 여기도 `_on_job_executed` 와 똑같이 **재시도 잡 이름을 원래 이름으로 되돌린다.**
+    안 그러면 'google_trends__retry' 라는 유령 잡 이름으로 기록이 남아, 신호등은
+    원래 잡이 성공한 적 없는 줄 알고 계속 🔴 를 띄운다.
+    그리고 **예외로 죽은 잡도 한 번 더 돌린다** — DNS 한 번 끊기거나 DB 가 잠깐
+    느린 것이 가장 흔한 크래시 사유이고, 그건 20분 뒤면 대개 지나가 있다.
+    """
     try:
+        jid = getattr(event, "job_id", "?")
+        retry = jid.endswith("__retry")
+        base = jid[:-7] if retry else jid
+        why = str(getattr(event, "exception", ""))[:400]
         from scheduler.watchdog import diagnose_failure
-        diagnose_failure(getattr(event, "job_id", "?"),
-                         getattr(event, "exception", Exception("unknown")),
+        diagnose_failure(base, getattr(event, "exception", Exception("unknown")),
                          getattr(event, "traceback", "") or "")
-        _log_job_run(getattr(event, "job_id", "?"), ok=False,
-                     detail=str(getattr(event, "exception", ""))[:400])
+        _log_job_run(base, ok=False, detail=("재시도: " + why) if retry else why)
+        if not retry:
+            _schedule_retry(base, why)
     except Exception as e:
         logger.warning("job error 리스너 처리 실패: %s", e)
 
+
+
+def job_signals_digest() -> None:
+    """신호등 다이제스트 — 잡마다 날아오던 알림을 모아서 하루 두 번만.
+
+    🔴 **아침은 문제가 없어도 보낸다.** 저녁은 문제 있을 때만.
+    아무 문제가 없을 때 아무것도 안 보내면, '전부 정상'과 '다이제스트가 고장나서
+    안 온다'가 화면상 **똑같아진다** — 그게 지금 고치려는 바로 그 병이다.
+    아침 한 통이 "이 알림 체계는 살아 있다"는 증거 노릇을 한다.
+    저녁까지 매일 두 통이면 그건 또 소음이라, 저녁은 조용히 둔다.
+    """
+    from datetime import datetime
+    try:
+        from scheduler.health import summary
+        from notifications.slack import send_text
+        se = get_session()
+        try:
+            d = summary(se)
+        finally:
+            se.close()
+        c, rows = d["counts"], d["rows"]
+        bad = [r for r in rows if r["color"] in ("red", "yellow")]
+        morning = datetime.now().hour < 12
+        if not bad and not morning:
+            logger.info("신호등 다이제스트: 이상 없음 — 저녁은 생략")
+            return
+        if not bad:
+            send_text("🟢 *수집 신호등 — 전부 정상*\n"
+                      "항목 %d개(스케줄러 + 잡 %d개) 모두 제때 돌았고 받은 양도 "
+                      "평소치입니다." % (len(rows), len(rows) - 1))
+            logger.info("신호등 다이제스트 전송: 전부 정상(%d개)", len(rows))
+            return
+        ico = {"red": "🔴", "yellow": "🟡"}
+        lines = ["%s *%s* — %s%s" % (ico[r["color"]], r["label"], r["headline"],
+                                     ("\n    ↳ " + r["volume"]) if r["volume"] else "")
+                 for r in bad[:10]]
+        head = "🔴 *수집 신호등 — 손봐야 할 것 %d건* (🔴%d · 🟡%d / 전체 %d)" % (
+            len(bad), c["red"], c["yellow"], len(rows))
+        tail = ("\n\n_수집_ 이 🔴면 그날 데이터는 복구가 안 됩니다. _가공_ 은 다시 돌리면 됩니다."
+                "\n자세한 건 대시보드 ‘점검’ 탭, 또는 저를 불러 `상태` 라고 물어보세요.")
+        send_text(head + "\n" + "\n".join(lines) + tail)
+        logger.info("신호등 다이제스트 전송: 🔴%d · 🟡%d", c["red"], c["yellow"])
+    except Exception as e:
+        logger.warning("신호등 다이제스트 실패: %s", e)
+        _mark_failed("signals_digest", e)
 
 
 def _ensure_job_log(session) -> None:
@@ -951,10 +1021,20 @@ def _ensure_job_log(session) -> None:
             PRIMARY KEY (job_id, ran_at)
         )
     """))
+    # 🔴 `ADD COLUMN IF NOT EXISTS` 를 그냥 때리지 않는다. 아무것도 안 바꿔도
+    #    테이블 배타잠금을 잡아서, 대시보드가 조회 중이면 statement timeout 으로
+    #    수집 한 회차가 통째로 날아간 적이 있다. 먼저 물어보고 없을 때만 건다
+    #    (signals/trademark_kr.py 가 쓰는 패턴과 같다).
+    have = session.execute(text(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema='rival_intel' "
+        "AND table_name='job_runs' AND column_name='row_count'")).fetchone()
+    if not have:
+        session.execute(text("ALTER TABLE rival_intel.job_runs ADD COLUMN row_count INTEGER"))
     session.commit()
 
 
-def _log_job_run(job_id: str, ok: bool = True, detail: str = "") -> None:
+def _log_job_run(job_id: str, ok: bool = True, detail: str = "",
+                 rows: "int | None" = None) -> None:
     """잡 실행 이력 기록.
 
     지금까지는 실패(EVENT_JOB_ERROR)만 잡고 '아예 안 돌았다'는 못 잡았다. 월간 잡은
@@ -966,9 +1046,10 @@ def _log_job_run(job_id: str, ok: bool = True, detail: str = "") -> None:
         se = get_session()
         try:
             _ensure_job_log(se)
-            se.execute(text("INSERT INTO rival_intel.job_runs (job_id, ok, detail) "
-                            "VALUES (:j, :o, :d)"),
-                       {"j": job_id[:60], "o": bool(ok), "d": (detail or "")[:500]})
+            se.execute(text("INSERT INTO rival_intel.job_runs (job_id, ok, detail, row_count) "
+                            "VALUES (:j, :o, :d, :r)"),
+                       {"j": job_id[:60], "o": bool(ok), "d": (detail or "")[:500],
+                        "r": rows})
             se.commit()
         finally:
             se.close()
@@ -997,17 +1078,130 @@ def _mark_failed(job_id: str, e: Exception) -> None:
     _JOB_FAILED[job_id] = str(e)[:400] or e.__class__.__name__
 
 
+# 🔴 **회차별로 '얼마나 받았는지'를 남긴다.** 신호등이 양을 보려면 이게 있어야 한다.
+#
+# 데이터 테이블의 날짜별 행수로는 못 잰다. 구글·네이버 트렌드는 같은 행을 계속
+# 덮어쓰는데 그때 `fetched_at`도 같이 옮겨간다 — 즉 **과거 회차의 양이 현재
+# 회차로 빨려 들어간다.** 실측(2026-12-23): 12-21 11,590행 / 12-18 514행 /
+# 12-17 240행. 12-18이 514행이라서가 아니라, 그날 받은 6,000행 대부분이
+# 그 뒤 회차로 끌려가서 514만 남은 것이다. 이 수치로 비교하면 아무 의미가 없다.
+#
+# 반대로 올영·리테일처럼 날짜가 키에 들어가는 테이블은 날짜별 행수가 곧 회차 양이다.
+# 그래서 신호등은 **여기 기록을 먼저 보고, 없으면 데이터 테이블로 넘어간다.**
+_JOB_ROWS: dict[str, int] = {}
+
+
+def _mark_rows(job_id: str, n) -> None:
+    """이번 회차에 받은 양. 잡이 '완료' 로그를 찍는 자리에서 같이 부른다."""
+    try:
+        _JOB_ROWS[job_id] = int(n or 0)
+    except Exception:
+        pass
+
+
+# ── 자동 재시도 ───────────────────────────────────────────────────────────
+#
+# 한 번 미끄러진 수집은 다음 차례까지 통째로 비는데, 그 '다음 차례'가 주 1회인
+# 축도 있다(구글 트렌드는 지역당 주 1회다). 그래서 실패한 회차는 한 번 더 받는다.
+#
+# 🔴 **무작정 다시 때리면 더 나빠지는 실패가 있다.** 429·할당 초과가 그렇다 —
+#    막힌 문을 20분 뒤에 또 두드리면 차단이 길어지고, KIPRIS·유튜브처럼 월·일
+#    할당이 걸린 데는 남은 몫을 재시도가 까먹는다. 그런 실패는 **다시 안 한다.**
+#
+# 그리고 재시도는 **하루 한 번뿐**이다. 두 번째로 같은 잡이 실패하면 그건
+# 일시적인 게 아니라 고장이므로, 또 돌리는 대신 사람을 부른다.
+_RETRY_AFTER_MIN = 20
+
+# 다시 때려도 되는 잡 — 네트워크·스크랩 실패가 대부분이고 외부 할당이 없다.
+# (상표·수출통계·DART·유튜브는 **일부러 뺐다.** 전부 외부 할당이 걸려 있어
+#  재시도가 남은 몫을 깎는다. KIPRIS 는 월 1,000건이 전부다.)
+_RETRYABLE = {
+    "google_trends", "oliveyoung_ranking", "self_oliveyoung", "retail_ranking",
+    "search_trends", "self_collection", "naver_consensus", "ingredient_intel",
+    "mfds_items", "brand_discovery",
+}
+
+# 이 말이 실패 사유에 들어 있으면 재시도하지 않는다 — 때릴수록 나빠진다.
+_NO_RETRY_WORDS = ("429", "quota", "rate limit", "ratelimit", "too many requests",
+                   "할당", "초과", "403", "unauthorized", "401")
+
+_SCHED = None               # 재시도 예약에 필요하다. create_scheduler() 가 채운다.
+
+
+def _retried_today(job_id: str) -> bool:
+    from sqlalchemy import text
+    try:
+        se = get_session()
+        try:
+            r = se.execute(text(
+                "SELECT COUNT(*) FROM rival_intel.job_runs "
+                "WHERE job_id = :j AND detail LIKE '재시도%%' "
+                "AND ran_at > NOW() - interval '20 hours'"), {"j": job_id}).fetchone()
+            return bool(r and r[0])
+        finally:
+            se.close()
+    except Exception:
+        return True          # 못 세면 재시도하지 않는다 — 모르는 채로 또 때리지 않는다
+
+
+def _schedule_retry(job_id: str, why: str) -> None:
+    if _SCHED is None or job_id not in _RETRYABLE:
+        return
+    low = (why or "").lower()
+    if any(w in low for w in _NO_RETRY_WORDS):
+        logger.warning("[%s] 재시도 안 함 — 다시 때리면 더 나빠지는 실패다: %s",
+                       job_id, (why or "")[:120])
+        return
+    if _retried_today(job_id):
+        logger.warning("[%s] 오늘 이미 재시도했는데 또 실패 — 일시적 장애가 아니다. 사람이 봐야 한다.",
+                       job_id)
+        try:
+            from notifications.slack import notify_ops
+            notify_ops("수집 잡이 재시도 후에도 실패: %s" % job_id,
+                       "오늘 한 번 다시 돌렸는데 또 실패했습니다. 자동 재시도는 여기서 멈춥니다.\n"
+                       "사유: %s" % (why or "(미상)")[:300])
+        except Exception:
+            pass
+        return
+    job = _SCHED.get_job(job_id)
+    if job is None:
+        return
+    from datetime import datetime, timedelta
+    from apscheduler.triggers.date import DateTrigger
+    when = datetime.now() + timedelta(minutes=_RETRY_AFTER_MIN)
+    try:
+        _SCHED.add_job(job.func, trigger=DateTrigger(run_date=when),
+                       id=job_id + "__retry", name="[재시도] " + (job.name or job_id),
+                       max_instances=1, coalesce=True, replace_existing=True)
+        logger.info("[%s] 실패 — %d분 뒤 한 번 더 돌린다(%s)",
+                    job_id, _RETRY_AFTER_MIN, when.strftime("%H:%M"))
+    except Exception as e:
+        logger.warning("[%s] 재시도 예약 실패: %s", job_id, e)
+
+
 def _on_job_executed(event) -> None:
     try:
         jid = getattr(event, "job_id", "?")
-        why = _JOB_FAILED.pop(jid, None)
-        _log_job_run(jid, ok=(why is None), detail=why or "")
+        # 재시도 잡은 **원래 잡 이름으로** 기록한다. 잡 함수가 _mark_failed/_mark_rows 를
+        # 부를 때 쓰는 이름이 원래 id 라서, 안 맞추면 실패·양이 통째로 유실된다.
+        retry = jid.endswith("__retry")
+        base = jid[:-7] if retry else jid
+        why = _JOB_FAILED.pop(base, None)
+        rows = _JOB_ROWS.pop(base, None)
+        detail = why or ""
+        if retry:
+            detail = "재시도: " + (why or "성공")
+        _log_job_run(base, ok=(why is None), detail=detail, rows=rows)
+        if why and not retry:
+            _schedule_retry(base, why)
     except Exception:
         pass
 
 
 def create_scheduler() -> BackgroundScheduler:
+    global _SCHED
     scheduler = BackgroundScheduler(timezone="Asia/Seoul")
+    _SCHED = scheduler          # 실패한 잡을 한 번 더 예약할 때 쓴다(_schedule_retry)
     scheduler.add_listener(_on_job_error, EVENT_JOB_ERROR)      # 실패 자동진단
     scheduler.add_listener(_on_job_executed, EVENT_JOB_EXECUTED)  # 실행 이력(미실행 감지용)
 
@@ -1095,6 +1289,18 @@ def create_scheduler() -> BackgroundScheduler:
         trigger=CronTrigger(day_of_week="mon,thu", hour=7, minute=0),
         id="search_trends",
         name="[주2회] 네이버 검색 트렌드 수집",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 09:30 · 18:30 KST — 수집 신호등 다이제스트.
+    # 잡마다 끝날 때 알림을 쏘던 걸 여기로 모은다. 아침은 이상이 없어도 한 통
+    # 보내 '알림 체계가 살아 있다'를 증명하고, 저녁은 이상이 있을 때만 보낸다.
+    scheduler.add_job(
+        job_signals_digest,
+        trigger=CronTrigger(hour="9,18", minute=30),
+        id="signals_digest",
+        name="[하루2회] 수집 신호등 다이제스트",
         max_instances=1,
         coalesce=True,
     )
@@ -1361,6 +1567,24 @@ def start() -> None:
     logger.info("스케줄러 시작")
     for job in scheduler.get_jobs():
         logger.info("  %-14s %s", job.id, job.name)
+
+    # 🔴 **되살아난 것을 기록한다.** 윈도 작업(CMSLab_RivalScheduler)이 10분마다
+    #    기동을 시도하고 IgnoreNew 로 중복만 막는다 — 즉 프로세스가 죽으면 10분 안에
+    #    혼자 돌아온다. 좋은 설계지만 **죽었다는 사실 자체가 조용히 지워진다.**
+    #    하루에 여덟 번 죽고 여덟 번 살아나도 아무도 모른다. 그래서 기동할 때마다
+    #    흔적을 남기고, 신호등이 '24시간 내 기동 횟수'로 되살이 반복을 잡는다.
+    _log_job_run("_scheduler_start", ok=True)
+
+    # 잡 주기를 크론에서 캐내 신호등이 읽을 수 있게 DB에 적는다(단일 출처는 크론).
+    try:
+        from scheduler.health import refresh_catalog
+        se = get_session()
+        try:
+            refresh_catalog(se)
+        finally:
+            se.close()
+    except Exception as e:
+        logger.warning("신호등 잡 목록 갱신 실패(수집에는 영향 없음): %s", e)
 
     scheduler.start()
     try:
