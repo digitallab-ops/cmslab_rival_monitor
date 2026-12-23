@@ -591,8 +591,12 @@ def run() -> dict:
             # 대표 제목은 그룹에서 바로 꺼낸다. samples를 " · "로 되쪼개면
             # 제목 안에 가운뎃점이 든 기사가 잘린다
             # ("…스킨케어 1위 '아누아' · 헤어 1위 'K18'"이 실제로 그렇다).
+            dupe = _similar_existing(session, name, ko or "")
+            if dupe:
+                logger.info("   🔁 기존 후보와 같은 것일 수 있다: %s ↔ %s", name, ", ".join(dupe))
             new_candidates.append({"name": name, "ko": ko, "count": cnt, "days": days,
-                                   "sample": groups[0][0] if groups else ""})
+                                   "sample": groups[0][0] if groups else "",
+                                   "_dupe": dupe})
         session.commit()
         logger.info("발견: 헤드라인 %d · 추출 %d · 신규 후보 %d",
                     len(headlines), len(extracted), len(new_candidates))
@@ -754,6 +758,40 @@ def _remind_pending(session) -> int:
     return len(rows)
 
 
+def _similar_existing(session, name: str, ko: str) -> list:
+    """같은 브랜드를 다른 표기로 적은 기존 후보가 있나 — **찾기만 한다. 합치지 않는다.**
+
+    지금 중복 방지는 `name`·`ko_name` **완전일치**뿐이라(위 prev 조회) 이런 게 샌다:
+        The History of Whoo(더후) ↔ Whoo(후)   HWAHAE(화해) ↔ 화해글로벌   앳홈 ↔ 앳홈 톰
+
+    🔴 **자동으로 합치면 안 된다.** 실측(2026-12-23, 후보 91건 전수 대조)에서
+       포함관계로 걸린 10쌍 중 **3쌍이 남남**이었다:
+           Amuse(어뮤즈) ↔ Muse(뮤즈)      ← 'muse' 가 'amuse' 안에 있다
+           LIPS(립스)    ↔ VIVID(립스티커즈)
+       Amuse 는 이미 등록된 브랜드다. 합쳤으면 Muse 가 먹혀 조용히 사라졌다.
+       그래서 사람이 보도록 슬랙 제안에 한 줄 붙이기만 한다.
+    """
+    try:
+        rows = session.execute(text(
+            f"SELECT name, COALESCE(ko_name,''), status FROM {DB_SCHEMA}.brand_candidates "
+            f"WHERE name <> :n AND status <> 'rejected'"), {"n": name}).fetchall()
+    except Exception:
+        return []
+    mine = {k for k in (_cmp_key(name), _cmp_key(ko)) if len(k) >= 2}
+    hits = []
+    for rn, rko, st in rows:
+        theirs = {k for k in (_cmp_key(rn), _cmp_key(rko)) if len(k) >= 2}
+        for a in mine:
+            for b in theirs:
+                if a in b or b in a:
+                    hits.append("%s%s" % (rn, " (%s)" % rko if rko and rko != rn else ""))
+                    break
+            else:
+                continue
+            break
+    return hits[:3]
+
+
 def _notify_slack(cands: list[dict]) -> None:
     """새 후보를 슬랙으로 제안(제안만 — 승인은 봇에서 `추가 <브랜드>`)."""
     try:
@@ -782,6 +820,11 @@ def _notify_slack(cands: list[dict]) -> None:
                 lines.append(f"    ↳ {c['_reason'][:110]}")
         elif c.get("_reason"):
             lines.append(f"    ✅ 확인: {c['_reason'][:110]}")
+        # 같은 브랜드를 다른 표기로 적은 후보가 이미 있을 수 있다. 합치지 않고 알리기만 한다 —
+        # 'Amuse(어뮤즈)'와 'Muse(뮤즈)'처럼 남남인데 포함관계인 쌍이 실제로 있다.
+        if c.get("_dupe"):
+            lines.append("    🔁 기존 후보와 같은 브랜드일 수 있습니다: %s"
+                         % ", ".join(c["_dupe"]))
     _post({"text": "\n".join(lines)}, secondary=False)
 
 
