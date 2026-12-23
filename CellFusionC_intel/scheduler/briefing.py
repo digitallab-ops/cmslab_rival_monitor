@@ -496,25 +496,33 @@ def generate_daily_briefing() -> str:
     return body
 
 
-# ── 오후 다이제스트 (오전 신규 HIGH 있을 때만) ────────────────────────────────
+# ── HIGH 다이제스트 (하루 두 번 · 새 HIGH 있을 때만) ──────────────────────────
 
-def generate_afternoon_digest() -> str:
-    """오전에 새로 수집된 HIGH만 짧게 → Slack. 없으면 발송 안 함(소음 최소)."""
+def generate_afternoon_digest(hours: int = 6, kind: str = "afternoon",
+                              when_label: str = "오전") -> str:
+    """그 시간대에 새로 수집된 HIGH만 짧게 → Slack. 없으면 발송 안 함(소음 최소).
+
+    하루 두 번 돈다 — **주요 수집이 끝난 직후**에 맞춘다.
+        13:00 (hours=6)  09:00 Tier1 이 ~12:15 에 끝난다 → 07:00~13:00 을 덮는다
+        20:30 (hours=8)  17:00 Tier1 이 ~20:10 에 끝난다 → 12:30~20:30 을 덮는다
+    두 창이 13:00 에서 맞닿아 **사이에 빈 시간이 없다.** 겹치는 30분은
+    `already_alerted()` 가 걸러낸다.
+    """
     from analytics.summarizer import _TONE_GUIDE
     session = get_session()
     try:
-        rows = _fetch_rows(session, hours=6)     # 오늘 오전 수집분
-        stats = _stats(session, hours=6)
+        rows = _fetch_rows(session, hours=hours)
+        stats = _stats(session, hours=hours)
     finally:
         session.close()
 
     high = [r for r in rows if str(r[3]).lower() == "high"]
     if not high:
-        logger.info("오후 다이제스트: 새 HIGH 없음 — 발송 스킵")
+        logger.info("%s 다이제스트: 새 HIGH 없음 — 발송 스킵", when_label)
         return ""
 
-    # 🔴 오전에 **속보로 이미 나간 건은 뺀다.** 안 빼면 같은 사건이 하루 두 번 간다
-    # (오전 속보 1통 + 오후 다이제스트에 또). 사람은 같은 걸 두 번 읽고,
+    # 🔴 **앞서 이미 나간 건은 뺀다.** 안 빼면 같은 사건이 하루 두 번 간다
+    # (앞선 다이제스트 1통 + 이번에 또). 사람은 같은 걸 두 번 읽고,
     # 그만큼 다른 알림이 묻힌다.
     # 남는 게 없으면 아예 안 보낸다 — '오전에 보낸 것만 다시 정리한 글'은 소음이다.
     from storage.repository import already_alerted
@@ -524,37 +532,38 @@ def generate_afternoon_digest() -> str:
                  if not already_alerted(_sess, r[0], r[1], r[2],
                                         (r[4] or ""), window_hours=12)]
     except Exception as e:                 # 대조 실패로 다이제스트를 죽이지 않는다
-        logger.warning("오후 다이제스트 속보 대조 실패(전체 발송): %s", e)
+        logger.warning("%s 다이제스트 대조 실패(전체 발송): %s", when_label, e)
         fresh = high
     finally:
         _sess.close()
 
     dropped = len(high) - len(fresh)
     if not fresh:
-        logger.info("오후 다이제스트: HIGH %d건이 전부 오전 속보로 나감 — 발송 스킵", dropped)
+        logger.info("%s 다이제스트: HIGH %d건이 전부 앞선 발송에 포함됨 — 스킵",
+                    when_label, dropped)
         return ""
     if dropped:
-        logger.info("오후 다이제스트: 속보 중복 %d건 제외 (%d → %d건)",
-                    dropped, len(high), len(fresh))
+        logger.info("%s 다이제스트: 앞서 보낸 것 %d건 제외 (%d → %d건)",
+                    when_label, dropped, len(high), len(fresh))
     high = fresh
 
     data_prompt = "\n".join(_fmt_line(r, 180) for r in high[:12])
     system = (
-        "당신은 씨엠에스랩 경쟁 인텔리전스 분석가입니다. 오늘 오전 새로 잡힌 '중요(HIGH)' 활동만 "
-        "점심 후 훑어볼 수 있게 아주 짧게 정리하세요.\n\n"
+        "당신은 씨엠에스랩 경쟁 인텔리전스 분석가입니다. 오늘 새로 잡힌 '중요(HIGH)' 활동만 "
+        "짧게 훑어볼 수 있게 정리하세요.\n\n"
         f"{_cms_profile()}\n\n"
         "규칙: 3~6줄, 각 줄 '- *브랜드* (국가): 무엇을 — 무슨 의미/어떤 방향(객관) 한 줄'. 제품명·채널 구체. "
         "뭉뚱그림·추측 금지, 데이터 사실만. 마크다운 볼드(**)·번호목록 금지, 강조는 *별표 하나*, 머리말 '### '.\n\n"
-        "### 오후 업데이트 · 오전 신규 HIGH\n- ...\n\n"
+        "### 업데이트 · 신규 HIGH\n- ...\n\n"
         f"{_TONE_GUIDE}"
     )
     try:
         text_out = _openai("gpt-4o-mini", system, data_prompt, max_tokens=700)
     except Exception as e:
-        logger.error("오후 다이제스트 GPT 오류: %s", e)
+        logger.error("%s 다이제스트 GPT 오류: %s", when_label, e)
         return ""
 
-    logger.info("오후 다이제스트 생성 (%d자, HIGH %d건)", len(text_out), len(high))
-    _save(kind="afternoon", content=text_out, stats=stats, hours=6, model="gpt-4o-mini")
-    send_afternoon_digest(text_out, stats)
+    logger.info("%s 다이제스트 생성 (%d자, HIGH %d건)", when_label, len(text_out), len(high))
+    _save(kind=kind, content=text_out, stats=stats, hours=hours, model="gpt-4o-mini")
+    send_afternoon_digest(text_out, stats, when_label)
     return text_out

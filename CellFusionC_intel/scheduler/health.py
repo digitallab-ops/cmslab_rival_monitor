@@ -111,7 +111,8 @@ _SPEC = (
     # ── 가공(멈춰도 다시 돌리면 복구된다) ────────────────────────────────
     ("daily_briefing",     False, None, None, None, "아침 브리핑"),
     ("weekly_briefing",    False, None, None, None, "주간 심층 브리핑"),
-    ("afternoon_digest",   False, None, None, None, "오후 HIGH 다이제스트"),
+    ("afternoon_digest",   False, None, None, None, "HIGH 다이제스트(오전분)"),
+    ("evening_digest",     False, None, None, None, "HIGH 다이제스트(오후분)"),
     ("semantic_dedup",     False, None, None, None, "의미 중복 병합"),
     ("weekly_dedup",       False, None, None, None, "주간 중복 정리"),
     ("score_snapshot",     False, "brand_score_history",   "captured_at",   "snapshot",

@@ -54,6 +54,20 @@ COLLECT_MAX_AGE_DAYS = int(os.getenv("COLLECT_MAX_AGE_DAYS", "30"))
 # 같은 사건 속보 중복억제 창(시간). 72h → 168h(7일): 몇 주 걸쳐 찔끔 수집되는 같은 캠페인 반복 차단.
 HIGH_ALERT_DEDUP_HOURS = int(os.getenv("HIGH_ALERT_DEDUP_HOURS", "168"))
 
+# 🔴 HIGH 속보를 **건건이 즉시** 쏠 것인가. 기본은 끔(0) — 모아서 하루 두 번 보낸다.
+#
+# 실측(2026-12-23, 최근 14일): 하루 평균 6통, 많은 날 18통이 건건이 나갔다.
+# 그게 쌓여서 정작 봐야 할 것이 묻힌다는 판단으로 다이제스트로 돌렸다.
+#     13:00  오전분 — 09:00 Tier1(~12:15 종료) 직후
+#     20:30  오후분 — 17:00 Tier1(~20:10 종료) 직후
+#
+# 🔴 끌 때는 **high_alert_log 기록도 같이 안 남긴다.** 보내지도 않고 기록만 남기면
+#    오후 다이제스트가 `already_alerted()` 로 "이미 속보로 나갔다"고 판단해
+#    전부 빼버린다 — 즉 **아무 데서도 안 보이게 된다.** 둘은 한 몸이다.
+#
+# 급한 건이 있어 되돌리려면 .env 에 HIGH_ALERT_INSTANT=1.
+HIGH_ALERT_INSTANT = os.getenv("HIGH_ALERT_INSTANT", "0").strip().lower() in ("1", "true", "yes")
+
 # 의미 중복 병합
 EMBED_MODEL = "text-embedding-3-small"
 DEDUP_COSINE_THRESHOLD = 0.60   # 전이적(union-find) 병합 임계값. 브랜드 내 같은 사건 체인

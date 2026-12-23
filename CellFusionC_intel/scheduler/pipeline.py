@@ -32,7 +32,7 @@ from storage.repository import (
 )
 from config.settings import (CLASSIFIER_MODEL_DETAIL, HIGH_ALERT_MIN_SCORE,
                              ALERT_MAX_AGE_DAYS, HIGH_ALERT_DEDUP_HOURS,
-                             COLLECT_MAX_AGE_DAYS)
+                             COLLECT_MAX_AGE_DAYS, HIGH_ALERT_INSTANT)
 from notifications.slack import notify_high_importance, notify_negative_signal
 
 logger = logging.getLogger(__name__)
@@ -181,10 +181,16 @@ def _run_single(
             _sent = getattr(clf, "sentiment", None)
 
             # high importance → 즉시 Slack 알림 (단, '완전 하이'만: score 문턱 이상 + 스쳐언급 제외)
+            #
+            # 🔴 HIGH_ALERT_INSTANT 가 꺼져 있으면(기본) 여기서 아무것도 하지 않는다.
+            #    보내지도, **기록하지도** 않는다 — 기록만 남기면 13:00 오후 다이제스트가
+            #    `already_alerted()` 로 "이미 나갔다"고 보고 전부 빼서, 결국 어디에도
+            #    안 보이게 된다. 모아서 보내는 건 briefing 의 다이제스트가 맡는다.
             if clf.importance == "high":
                 stats.high += 1
                 _score = getattr(clf, "strategic_score", 0) or 0
-                if _score >= HIGH_ALERT_MIN_SCORE and _focus != "incidental" and _alert_fresh(article):
+                if (HIGH_ALERT_INSTANT and _score >= HIGH_ALERT_MIN_SCORE
+                        and _focus != "incidental" and _alert_fresh(article)):
                     try:
                         # 같은 사건 중복 속보 억제(발송 로그 대조) — 첫 건만 발송
                         if high_alert_is_duplicate(session, article, window_hours=HIGH_ALERT_DEDUP_HOURS):
@@ -198,7 +204,9 @@ def _run_single(
                         pass
 
             # 경쟁사 악재(negative) → '기회 신호' 알림. HIGH로 이미 발송된 건은 중복 억제로 스킵.
-            if _sent == "negative" and _focus != "incidental" and clf.importance in ("high", "medium") and _alert_fresh(article):
+            # 위와 같은 이유로 즉시알림이 꺼져 있으면 건너뛴다(다이제스트가 대신 싣는다).
+            if (HIGH_ALERT_INSTANT and _sent == "negative" and _focus != "incidental"
+                    and clf.importance in ("high", "medium") and _alert_fresh(article)):
                 try:
                     if not high_alert_is_duplicate(session, article, window_hours=HIGH_ALERT_DEDUP_HOURS):
                         notify_negative_signal(article)

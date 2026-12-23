@@ -1521,12 +1521,33 @@ def create_scheduler() -> BackgroundScheduler:
         coalesce=True,
     )
 
-    # 평일 13:00 KST — 오후 다이제스트 (오전 새 HIGH 있을 때만 발송)
+    # 🔴 HIGH 속보를 건건이 쏘던 걸 여기 둘로 모았다(2026-12-23).
+    #    실측 최근 14일: 하루 평균 6통, 많은 날 18통. 그게 쌓여서 봐야 할 게 묻혔다.
+    #    시각은 **주요 수집이 끝난 직후**에 맞춘다 — 끝나기 전에 보내면 반쪽만 담긴다.
+    #        13:00  09:00 Tier1 이 ~12:15 에 끝난다 (창 07:00~13:00)
+    #        20:30  17:00 Tier1 이 ~20:10 에 끝난다 (창 12:30~20:30)
+    #    두 창이 13:00 에서 맞닿아 사이에 빈 시간이 없다. 겹치는 30분은
+    #    already_alerted() 가 걸러낸다.
+    #
+    # 평일 13:00 KST — 오전분
     scheduler.add_job(
         generate_afternoon_digest,
         trigger=CronTrigger(day_of_week="mon-fri", hour=13, minute=0),
         id="afternoon_digest",
         name="[평일오후] 신규 HIGH 다이제스트(있을때만)",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 매일 20:30 KST — 오후분. **주말에도 돈다.**
+    # 속보를 껐으므로 주말 HIGH 가 아무 데서도 안 보이면 안 된다
+    # (오전분은 평일만 돈다 — 주말은 이 한 통이 유일한 창구다).
+    scheduler.add_job(
+        generate_afternoon_digest,
+        kwargs={"hours": 8, "kind": "evening", "when_label": "오후"},
+        trigger=CronTrigger(hour=20, minute=30),
+        id="evening_digest",
+        name="[매일저녁] 신규 HIGH 다이제스트(있을때만)",
         max_instances=1,
         coalesce=True,
     )

@@ -398,15 +398,22 @@ def send_weekly_briefing(briefing_text: str, stats: dict) -> bool:
     return _post(payload, secondary=True)
 
 
-def send_afternoon_digest(briefing_text: str, stats: dict) -> bool:
-    """오후 다이제스트 — 오전 신규 HIGH 있을 때만(호출 자체가 조건부). 팀+개인 채널."""
+def send_afternoon_digest(briefing_text: str, stats: dict,
+                          when_label: str = "오전") -> bool:
+    """HIGH 다이제스트 — 하루 두 번(13:00 오전분 · 20:30 오후분). 팀+개인 채널.
+
+    건건이 쏘던 속보를 여기로 모았다(2026-12-23). 실측으로 하루 평균 6통,
+    많은 날 18통이 나가고 있었고 그게 쌓여서 정작 봐야 할 게 묻혔다.
+    """
     d = _kst_date_label()
+    title = f"🕐 {when_label} 업데이트 · {d}"
     payload = {
-        "text": f"🕐 오후 업데이트 · {d}",
+        "text": title,
         "blocks": [
-            {"type": "header", "text": {"type": "plain_text", "text": f"🕐 오후 업데이트 · {d}"}},
+            {"type": "header", "text": {"type": "plain_text", "text": title}},
             {"type": "context", "elements": [
-                {"type": "mrkdwn", "text": f"오전 새 HIGH · 🔴 {stats.get('high',0)}건"}]},
+                {"type": "mrkdwn",
+                 "text": f"{when_label} 새 HIGH · 🔴 {stats.get('high',0)}건"}]},
             *_briefing_blocks(briefing_text),
             _dashboard_footer(),
         ],
