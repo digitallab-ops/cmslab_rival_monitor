@@ -990,9 +990,10 @@ def job_signals_digest() -> None:
             logger.info("신호등 다이제스트: 이상 없음 — 저녁은 생략")
             return
         if not bad:
+            n_ax = sum(1 for r in rows if r.get("kind") == "axis")
             send_text("🟢 *수집 신호등 — 전부 정상*\n"
-                      "항목 %d개(스케줄러 + 잡 %d개) 모두 제때 돌았고 받은 양도 "
-                      "평소치입니다." % (len(rows), len(rows) - 1))
+                      "항목 %d개(스케줄러 + 잡 %d개 + 축 %d개) 모두 제때 돌았고 받은 양도 "
+                      "평소치입니다." % (len(rows), len(rows) - 1 - n_ax, n_ax))
             logger.info("신호등 다이제스트 전송: 전부 정상(%d개)", len(rows))
             return
         ico = {"red": "🔴", "yellow": "🟡"}

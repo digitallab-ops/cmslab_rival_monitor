@@ -125,6 +125,44 @@ _SPEC = (
     ("signals_digest",     False, None, None, None, "신호등 다이제스트"),
 )
 
+# ── 축 커버리지 — '테이블은 차는데 한 축만 죽은' 경우 ────────────────────
+#
+# 위 _SPEC 은 **잡 단위**다. 그래서 다음 두 가지를 구조적으로 못 본다.
+#   2026-11-16~  reddit 이 42일째 0건인데 daily_tier1 은 계속 초록이었다.
+#                naver_news·google_rss 가 같은 테이블을 채우니까 테이블은 멀쩡하다.
+#   2026-12-17~  아마존 수집 국가가 13 → 7 로 줄었는데 retail_ranking 은 초록이었다.
+#                행수가 60% 바닥 위라서(272행 → 180행) 양 판정에도 안 걸린다.
+# 둘 다 '잡은 돌았다. 그런데 **안쪽 한 축이 통째로 빠졌다**'는 종류다.
+#
+# (라벨, 테이블, 축칼럼, 시각칼럼, 축단위, 담당잡, 꼬리말)
+_AXIS_SPEC = (
+    ("뉴스 수집기별 생사", "news_articles", "collector_type", "collected_at",
+     "수집기", "daily_tier1",
+     "수집기 하나가 조용히 죽어도 나머지가 테이블을 채워서 잡 신호등은 초록이다."),
+    ("리테일 국가 커버리지", "retail_rankings", "country", "captured_at",
+     "국가", "retail_ranking",
+     "🔴 국가가 빠진 게 곧 수집 실패는 아니다 — 그 나라 상위 100위 안에 "
+     "모니터링 브랜드가 하나도 안 들면 0행이 정상이다. 그래서 '평소 공백보다 "
+     "훨씬 오래 비었을 때'만 빨강으로 본다."),
+)
+
+# 축 판정에 쓰는 창. 이 안에서 축별로 '그동안 가장 길었던 공백'을 구해 기준 삼는다.
+_AXIS_WINDOW_DAYS = 90
+# 이만큼도 안 들어온 축은 판정하지 않는다(어제 처음 생긴 축을 죽었다고 하면 안 된다).
+_AXIS_MIN_DAYS = 5
+# 공백 기준의 바닥과 천장.
+#
+# 🔴 기준을 **그 축 자신의 최대 공백 + 1일**로 잡은 이유 — 실측(2026-12-28):
+#    리테일 FR 은 12-21 다음이 12-28 로 **7일 공백**이 정상 범위에 있었고,
+#    GB 는 지금 5일째 비어 있다. p90 공백(2일)으로 자르면 GB 가 빨강이 되는데
+#    이건 오탐이다. 최대공백 기준이면 GB 한계가 9일이라 안 걸리고,
+#    reddit(평소 최대 3일 → 한계 4일, 지금 42일)만 남는다. 13개 국가·6개 수집기
+#    전부에 대해 오탐 0 · 탐지 1(reddit) 로 확인했다.
+# 천장 21일이 필요한 이유 — 한 번 크게 멈춘 적이 있는 축은 그 사고가 최대공백이
+#    되어 영영 안 걸리게 된다(구글트렌드 JP 가 45일 공백 전력이 있다).
+#    무슨 사연이 있든 3주가 비면 그건 죽은 것이다.
+_AXIS_GAP_FLOOR, _AXIS_GAP_CAP = 3, 21
+
 # 양이 평소의 이 비율 밑으로 떨어지면 노랑. snapshot 축에만 적용한다.
 #
 # 0.6 인 근거(실측 2026-12-23, 최근 9회차):
@@ -313,6 +351,78 @@ def _scheduler_row(session) -> dict:
             "last_ok": last.strftime("%Y-%m-%d %H:%M") if last else None, "detail": ""}
 
 
+def _axis_rows(session, cat: dict) -> list:
+    """수집기별·국가별 생사. 축마다 '자기 평소 공백'을 기준으로 본다.
+
+    기준을 손으로 적지 않는 건 이 모듈의 다른 판정과 같은 이유다. '리테일은
+    13개국'이라고 박아두면 국가를 하나 늘린 날 조용히 어긋난다. 축이 지난
+    90일 동안 **실제로 어떻게 들어왔는지**에서만 기준을 뽑는다.
+    """
+    out = []
+    for label, tab, axis, tcol, unit, job, note in _AXIS_SPEC:
+        try:
+            rows = session.execute(text(f"""
+                WITH d AS (
+                  SELECT COALESCE({axis}::text, '(없음)') AS k,
+                         ({tcol} + interval '9 hours')::date AS dt
+                  FROM {DB_SCHEMA}.{tab}
+                  WHERE {tcol} >= now() - (:win || ' days')::interval
+                  GROUP BY 1, 2
+                ), g AS (
+                  SELECT k, dt, (dt - LAG(dt) OVER (PARTITION BY k ORDER BY dt)) AS gap
+                  FROM d
+                ), a AS (
+                  SELECT k, COUNT(*) AS days, MAX(dt) AS amax,
+                         COALESCE(MAX(gap), 1) AS maxgap
+                  FROM g GROUP BY k
+                ), t AS (SELECT MAX(dt) AS tmax FROM d)
+                SELECT a.k, a.days, a.amax::text, a.maxgap,
+                       (t.tmax - a.amax) AS behind, t.tmax::text
+                FROM a CROSS JOIN t
+                ORDER BY behind DESC, a.k"""),
+                {"win": _AXIS_WINDOW_DAYS}).fetchall()
+        except Exception:
+            session.rollback()          # 없는 테이블/컬럼 — 판정 보류
+            rows = []
+
+        _n, cadence = cat.get(job, (None, 0.0))
+        base = {"job_id": "축:%s.%s" % (tab, axis), "label": label, "name": label,
+                "is_collect": True, "kind": "axis", "cadence_days": cadence,
+                "detail": note}
+        if not rows:
+            out.append(dict(base, color=GREY, headline="데이터 없음 — 판정 보류",
+                            volume="", last_ok=None))
+            continue
+
+        tmax = rows[0][5]
+        live, stale, young, on_last = [], [], [], 0
+        for k, days, amax, maxgap, behind, _t in rows:
+            if amax == tmax:
+                on_last += 1
+            if days < _AXIS_MIN_DAYS:
+                young.append(k)         # 아직 평소치를 못 잡은 축 — 판정 제외
+                continue
+            limit = min(max(_AXIS_GAP_FLOOR, int(maxgap) + 1), _AXIS_GAP_CAP)
+            (stale if behind > limit else live).append(
+                (k, amax, int(behind), limit, int(maxgap)))
+
+        if stale:
+            color = RED
+            head = " · ".join(
+                "`%s` %d일째 안 들어온다 (평소 최대 공백 %d일)" % (k, b, g)
+                for k, _a, b, _l, g in stale[:3])
+            if len(stale) > 3:
+                head += " 외 %d곳" % (len(stale) - 3)
+        else:
+            color = GREEN
+            head = "%d개 %s 전부 살아 있다" % (len(live), unit)
+        vol = "마지막 회차 %s — %d/%d %s" % (tmax, on_last, len(rows), unit)
+        if young:
+            vol += " · 신규 %d곳은 판정 제외(%s)" % (len(young), ", ".join(young[:4]))
+        out.append(dict(base, color=color, headline=head, volume=vol, last_ok=tmax))
+    return out
+
+
 def status(session) -> list:
     """신호등 한 줄씩. [{job_id, label, color, headline, detail, is_collect, ...}]"""
     cat = _catalog(session)
@@ -374,6 +484,8 @@ def status(session) -> list:
             "last_ok": last_ok.strftime("%Y-%m-%d %H:%M") if last_ok else None,
             "detail": (detail or "")[:200],
         })
+
+    out += _axis_rows(session, cat)
 
     order = {RED: 0, YELLOW: 1, GREY: 2, GREEN: 3}
     out.sort(key=lambda r: (order[r["color"]], not r["is_collect"], r["job_id"]))
