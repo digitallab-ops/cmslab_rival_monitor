@@ -7,6 +7,16 @@
 
 자동 등록은 하지 않는다(오탐·잡음 브랜드 유입 방지). 제안만.
 수동 실행: python -m signals.brand_discovery
+
+brand_candidates.status — 다섯 가지뿐이고, 각각 '누가 왜 그렇게 뒀나'가 다르다.
+  watching  기계가 한 번 봤다. 다른 날 또 잡히면 pending. 45일 조용하면 **삭제**
+            (차단이 아니라 삭제 — 나중에 진짜 뜨면 처음부터 다시 발견되라고)
+  pending   사람 판단 대기. 슬랙으로 주 1회 상기시킨다
+  approved  monitored_brands 등록됨
+  rejected  **영구 차단**. _known_set이 막아서 두 번 다시 안 올라온다
+  deferred  사람이 보고 "지금은 아닌데 나중에 뜰 수 있다"고 보류. 알림에 안 뜨고
+            만료 삭제도 안 되지만, 다른 날 두 번 재포착되면 pending으로 돌아온다.
+            rejected와의 차이가 핵심이다 — 닫은 게 아니라 재워둔 것이다.
 """
 
 import os
@@ -227,10 +237,12 @@ def _known_set(session) -> tuple[set, set]:
         pass
     try:  # 이미 제안/처리(제외 포함)된 후보는 재제안 안 함.
         # 변형까지 넣어야 'A.P.R.'을 제외해도 'APR'로 다시 올라오는 일이 없다.
-        # 단 watching은 빼면 안 된다 — 재포착돼야 pending으로 승격되기 때문이다.
+        # 단 watching·deferred는 빼면 안 된다 — 재포착돼야 pending으로 올라오기 때문이다.
+        # deferred(보류)는 사람이 "지금은 아닌데 나중에 뜰 수 있다"고 판단해 재워둔 것이라,
+        # 여기서 막아버리면 정작 그 브랜드가 해외로 나갔을 때 영영 안 올라온다.
         for r in session.execute(text(
                 f"SELECT name, ko_name FROM {DB_SCHEMA}.brand_candidates "
-                f"WHERE status <> 'watching'")).fetchall():
+                f"WHERE status NOT IN ('watching', 'deferred')")).fetchall():
             if r[0]:
                 en |= {v.lower() for v in _corp_variants(r[0])}
             if r[1]:
@@ -565,8 +577,15 @@ def run() -> dict:
                 continue
 
             status, first_seen, last_seen, row_name = prev[0], prev[1], prev[2], prev[3]
-            if status != "watching":
+            if status not in ("watching", "deferred"):
                 continue                      # pending/approved/rejected는 건드리지 않는다
+
+            # deferred(보류)도 watching과 똑같은 관문을 통과해야 다시 올라온다.
+            # 보류는 "한 번 보고 지금은 아니라고 판단한" 상태라, 언급 한 번에
+            # 바로 올리면 그 판단이 무의미해지고 같은 알림이 다시 돈다.
+            # 보류 시점의 first_seen은 과거라 첫 재포착은 아래 '재시작' 가지로 빠지고
+            # (status는 deferred 그대로), 14일 안에 또 잡혀야 pending으로 승격된다.
+            # 즉 '다른 날 두 번' — 진짜 움직이기 시작했을 때만 사람을 부른다.
 
             if last_seen == cap:
                 continue                      # 같은 날 재실행 — 새로운 목격이 아니다
@@ -577,7 +596,9 @@ def run() -> dict:
                     f"UPDATE {DB_SCHEMA}.brand_candidates SET first_seen=:cap, last_seen=:cap, "
                     f"mention_count=:c, sample_titles=:s WHERE name=:n"),
                     {"n": row_name, "c": cnt, "s": samples, "cap": cap})
-                logger.info("   👀 관찰 재시작(간격 초과): %s", name)
+                logger.info("   %s %s(간격 초과): %s",
+                            "⏸" if status == "deferred" else "👀",
+                            "보류 중 재포착" if status == "deferred" else "관찰 재시작", name)
                 continue
 
             session.execute(text(f"""
@@ -587,7 +608,8 @@ def run() -> dict:
                 WHERE name=:n
             """), {"n": row_name, "c": cnt, "s": samples, "cap": cap})
             days = (cap - first_seen).days if first_seen else 0
-            logger.info("   ✅ 제안 승격: %s (%d일에 걸쳐 재등장)", name, days)
+            logger.info("   ✅ 제안 승격%s: %s (%d일에 걸쳐 재등장)",
+                        "(보류 해제)" if status == "deferred" else "", name, days)
             # 대표 제목은 그룹에서 바로 꺼낸다. samples를 " · "로 되쪼개면
             # 제목 안에 가운뎃점이 든 기사가 잘린다
             # ("…스킨케어 1위 '아누아' · 헤어 1위 'K18'"이 실제로 그렇다).
@@ -704,6 +726,12 @@ def _expire_watching(session) -> int:
     """오래 조용한 watching 후보를 지운다. 반환: 지운 수.
 
     지우기 전에 로그로 남긴다 — 어떤 이름이 사라졌는지 나중에 확인할 수 있어야 한다.
+
+    🔴 deferred(보류)는 여기 걸리면 안 된다. watching은 '기계가 한 번 봤다'라
+    조용해지면 지우는 게 맞지만, deferred는 사람이 보고 "지금은 아닌데 해외로
+    나가면 다시 보자"고 결정한 것이다. 조용한 게 지울 이유가 아니라 보류한
+    이유 그 자체다. 아래 두 쿼리의 status='watching' 조건이 그 방어선이다 —
+    status IN (...) 으로 넓히지 말 것.
     """
     rows = session.execute(text(f"""
         SELECT name, ko_name, last_seen FROM {DB_SCHEMA}.brand_candidates

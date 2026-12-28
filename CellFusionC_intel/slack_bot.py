@@ -295,6 +295,21 @@ def _pending_candidates():
         s.close()
 
 
+def _deferred_candidates():
+    """보류(deferred) 후보. 알림에는 안 뜨지만 물어보면 보여준다.
+
+    보류함이 보이지 않으면 '닫은 것'과 구별이 안 돼서, 결국 아무도 다시 꺼내
+    보지 않는 무덤이 된다. 대기 목록을 물었을 때 몇 건인지라도 같이 알려준다.
+    """
+    s = get_session()
+    try:
+        return s.execute(_sqltext(
+            f"SELECT name, ko_name FROM {DB_SCHEMA}.brand_candidates "
+            f"WHERE status='deferred' ORDER BY last_seen DESC")).fetchall()
+    finally:
+        s.close()
+
+
 def _brand_command(text: str, user_id: str = ""):
     """신흥 브랜드 후보 명령. 명령이면 응답 문자열, 아니면 None(→ 일반 Q&A로).
     조회(후보)는 누구나, 등록/제외(쓰기)는 SLACK_BRAND_ADMINS만."""
@@ -325,15 +340,25 @@ def _brand_command(text: str, user_id: str = ""):
                       "승인할브랜드", "등록대기", "pending", "candidates"):
         try:
             rows = _pending_candidates()
+            held = _deferred_candidates()
         except Exception as e:
             return f"⚠️ 후보 조회 실패: {e}"
+
+        def _hold_line():
+            if not held:
+                return []
+            names = ", ".join(n + (f"({ko})" if ko and ko != n else "") for n, ko in held[:12])
+            more = f" 외 {len(held) - 12}곳" if len(held) > 12 else ""
+            return ["", f"_⏸ 보류 {len(held)}곳 — {names}{more}_",
+                    "_보류는 닫은 게 아니라 재워둔 것이라, 다시 뜨면 알아서 올라와요._"]
+
         if not rows:
-            return "대기 중인 신흥 브랜드 후보가 없어요."
+            return "\n".join(["대기 중인 신흥 브랜드 후보가 없어요."] + _hold_line())
         out = ["*신흥 브랜드 후보(대기)* — `승인 <브랜드>`로 등록 · `제외 <브랜드>`로 무시"]
         for n, ko, c in rows:
             lbl = n + (f" ({ko})" if ko and ko != n else "")
             out.append(f"• {lbl} — 언급 {c}건")
-        return "\n".join(out)
+        return "\n".join(out + _hold_line())
     # 짧은 명령만 인식(일반 질문 오탐 방지): "승인 아뮤즈" / "아뮤즈 승인" / "브랜드 승인 아뮤즈" / "승인"
     toks = [x for x in t.split() if x != "브랜드"]
     if not (1 <= len(toks) <= 3):
