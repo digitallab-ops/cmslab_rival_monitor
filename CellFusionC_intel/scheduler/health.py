@@ -368,17 +368,24 @@ def _axis_rows(session, cat: dict) -> list:
                   FROM {DB_SCHEMA}.{tab}
                   WHERE {tcol} >= now() - (:win || ' days')::interval
                   GROUP BY 1, 2
+                ), t AS (
+                  SELECT MAX(dt) AS tmax,
+                         MAX(dt) FILTER (
+                             WHERE dt < (now() + interval '9 hours')::date) AS tdone
+                  FROM d
                 ), g AS (
                   SELECT k, dt, (dt - LAG(dt) OVER (PARTITION BY k ORDER BY dt)) AS gap
                   FROM d
                 ), a AS (
-                  SELECT k, COUNT(*) AS days, MAX(dt) AS amax,
-                         COALESCE(MAX(gap), 1) AS maxgap
-                  FROM g GROUP BY k
-                ), t AS (SELECT MAX(dt) AS tmax FROM d)
+                  SELECT g.k, COUNT(*) AS days, MAX(g.dt) AS amax,
+                         COALESCE(MAX(g.gap), 1) AS maxgap,
+                         BOOL_OR(g.dt = t.tdone) AS on_done
+                  FROM g CROSS JOIN t GROUP BY g.k
+                ), z AS (SELECT COALESCE(tdone, tmax) AS tshow, tmax FROM t)
                 SELECT a.k, a.days, a.amax::text, a.maxgap,
-                       (t.tmax - a.amax) AS behind, t.tmax::text
-                FROM a CROSS JOIN t
+                       (z.tmax - a.amax) AS behind, z.tshow::text,
+                       COALESCE(a.on_done, a.amax = z.tshow)
+                FROM a CROSS JOIN z
                 ORDER BY behind DESC, a.k"""),
                 {"win": _AXIS_WINDOW_DAYS}).fetchall()
         except Exception:
@@ -394,10 +401,10 @@ def _axis_rows(session, cat: dict) -> list:
                             volume="", last_ok=None))
             continue
 
-        tmax = rows[0][5]
+        tshow = rows[0][5]
         live, stale, young, on_last = [], [], [], 0
-        for k, days, amax, maxgap, behind, _t in rows:
-            if amax == tmax:
+        for k, days, amax, maxgap, behind, _t, on_done in rows:
+            if on_done:
                 on_last += 1
             if days < _AXIS_MIN_DAYS:
                 young.append(k)         # 아직 평소치를 못 잡은 축 — 판정 제외
@@ -416,10 +423,14 @@ def _axis_rows(session, cat: dict) -> list:
         else:
             color = GREEN
             head = "%d개 %s 전부 살아 있다" % (len(live), unit)
-        vol = "마지막 회차 %s — %d/%d %s" % (tmax, on_last, len(rows), unit)
+        # 🔴 **오늘로 세면 안 된다.** 09:30 다이제스트가 나가는 시점엔 아직
+        #    naver·google 만 적재됐고 유튜브·장업·미디어는 오후에 들어온다 —
+        #    그걸 "2/6 수집기"로 찍어서 넷이 죽은 것처럼 보냈다(2026-12-29 실측).
+        #    이 모듈의 다른 판정과 같은 규칙으로, **마지막 완결 회차**로 센다.
+        vol = "마지막 완결 회차 %s — %d/%d %s" % (tshow, on_last, len(rows), unit)
         if young:
             vol += " · 신규 %d곳은 판정 제외(%s)" % (len(young), ", ".join(young[:4]))
-        out.append(dict(base, color=color, headline=head, volume=vol, last_ok=tmax))
+        out.append(dict(base, color=color, headline=head, volume=vol, last_ok=tshow))
     return out
 
 
