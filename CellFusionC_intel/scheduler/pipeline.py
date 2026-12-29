@@ -72,6 +72,30 @@ _naver = NaverNewsCollector()
 _reddit = RedditCollector()
 _youtube = YouTubeCollector()
 
+# ── Reddit 중단 (2026-12-29) ──────────────────────────────────────────────
+#
+# 🔴 **수집기를 지우지 않고 호출만 뺀 것이다.** 아래 플래그 하나만 True 로
+#    되돌리면 그대로 다시 돈다 — RedditCollector 는 손대지 않았다.
+#
+# 왜 뺐나. Reddit 이 익명 접근 자체를 거절한다. 공식 문서가 "OAuth 나 로그인
+# 자격 없는 트래픽은 차단되며 기본 레이트리밋이 적용되지 않는다"고 못박고 있고,
+# 실측도 그대로다(12-29): 같은 피드가 우리 UA 로는 404, 브라우저 UA 로는 429,
+# about.json 은 403. **UA 문제가 아니라 익명이라서** 거절되는 것이라
+# 코드로는 못 뚫는다(뚫을 생각도 하지 말 것 — 약관 위반이다).
+#
+# 되살리려면 OAuth 앱 등록 + 앱 심사가 필요한데, 사내 경쟁사 모니터링은
+# 상업적 이용이라 **서면 승인**을 받아야 한다. 할당량은 문제가 아니다 —
+# 프리티어가 분당 100요청인데 우리가 쓰던 양은 하루 10.3건이다.
+#
+# 그 승인을 기다릴 값어치가 없다고 봤다. 누적 446건(7/03~11/16) 중
+#   high 3건(0.7%) · medium 13 · low 430(96%)  ← 수집기 중 수율 꼴찌
+#   (google_rss 29.5% · naver 28.3% · jangup 50.4%)
+# "레딧만 잡은 날"도 37일치 있었지만 그 안은 low 47 · medium 2 · **high 0** 이었다.
+#
+# 마지막 기사는 2026-11-16. 그 뒤로는 어차피 0건이었으니 지금 빼도 잃는 게 없다.
+# [[project_silent_feed_failure]]
+REDDIT_ENABLED = False
+
 
 @dataclass
 class PipelineStats:
@@ -231,7 +255,8 @@ def run_pipeline(brand: str, country: str) -> PipelineStats:
         collectors.append(_prtimes)
     if country.upper() == "KR":
         collectors.append(_naver)
-    collectors.append(_reddit)   # 글로벌 커뮤니티 — 모든 국가
+    if REDDIT_ENABLED:           # 글로벌 커뮤니티 — 모든 국가. 위 주석 참조
+        collectors.append(_reddit)
     collectors.append(_youtube)  # 영상 신호 — US 파이프라인에서만 1회(내부 게이트)
 
     try:
@@ -273,4 +298,5 @@ def reset_jangup_cache():
     반드시 비워야 어제 피드를 오늘 것으로 착각하지 않는다."""
     _jangup.reset_cache()
     _media.reset_cache()
-    _reddit.reset_cache()
+    if REDDIT_ENABLED:
+        _reddit.reset_cache()

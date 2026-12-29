@@ -515,6 +515,14 @@ def check_axis_freshness(session) -> list[dict]:
         except Exception:
             session.rollback()          # 없는 테이블/컬럼 — 통과
             continue
+        # 사람이 내린 축(reddit 등)은 '이상'이 아니다. 신호등과 **같은 목록**을
+        # 본다 — 여기만 안 빼두면 신호등은 초록인데 슬랙은 3일마다 계속 운다.
+        try:
+            from scheduler.health import retired_axis_values
+            gone = retired_axis_values(tab, axis)
+        except Exception:
+            gone = set()
+        rows = [r for r in rows if r[0] not in gone]
         if not rows:
             continue
         tmax = rows[0][4]

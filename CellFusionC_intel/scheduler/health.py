@@ -146,6 +146,31 @@ _AXIS_SPEC = (
      "훨씬 오래 비었을 때'만 빨강으로 본다."),
 )
 
+# 사람이 "이건 이제 안 받기로 했다"고 **결정해서** 뺀 축.
+#
+# 🔴 판정에서만 빼고 **화면에서 지우지는 않는다.** 지워버리면 '우리가 내린 것'과
+#    '원래 없던 것'이 구별이 안 되고, 몇 달 뒤엔 왜 레딧이 없는지 아무도 모른다.
+#    양 칸에 "은퇴 1곳(reddit)" 으로 계속 보이게 둔다.
+# 🔴 여기 적지 않으면 신호등이 90일 창에서 그 축이 빠질 때까지 상시 빨강이다
+#    (reddit 마지막 기사 11-16 → 2027-02-14까지 빨강). 내린 즉시 여기 적을 것.
+# 🔴 반대로, 고장난 걸 여기 적어서 조용히 만드는 데 쓰면 이 모듈을 쓰는 의미가 없다.
+#    적는 기준은 '못 받는다'가 아니라 **'안 받기로 정했다'** 다.
+_AXIS_RETIRED = {
+    ("news_articles", "collector_type"): {
+        "reddit": "2026-12-29 중단 — Reddit이 익명 접근을 차단(OAuth 필수). "
+                  "수집기 코드는 남겼고 파이프라인 호출만 뺐다(pipeline.REDDIT_ENABLED)",
+    },
+}
+
+def retired_axis_values(table: str, axis: str) -> set:
+    """사람이 '안 받기로 정한' 축 값들. **파수꾼도 이걸 본다.**
+
+    목록이 두 벌이 되면 반드시 어긋난다 — 신호등에서는 내렸는데 파수꾼은
+    3일마다 계속 슬랙으로 알리는 식으로. 단일 출처는 위 _AXIS_RETIRED 다.
+    """
+    return set(_AXIS_RETIRED.get((table, axis), {}))
+
+
 # 축 판정에 쓰는 창. 이 안에서 축별로 '그동안 가장 길었던 공백'을 구해 기준 삼는다.
 _AXIS_WINDOW_DAYS = 90
 # 이만큼도 안 들어온 축은 판정하지 않는다(어제 처음 생긴 축을 죽었다고 하면 안 된다).
@@ -402,8 +427,13 @@ def _axis_rows(session, cat: dict) -> list:
             continue
 
         tshow = rows[0][5]
-        live, stale, young, on_last = [], [], [], 0
+        gone = _AXIS_RETIRED.get((tab, axis), {})
+        live, stale, young, retired, on_last, total = [], [], [], [], 0, 0
         for k, days, amax, maxgap, behind, _t, on_done in rows:
+            if k in gone:
+                retired.append(k)       # 사람이 내린 축 — 판정도 분모도 제외
+                continue
+            total += 1
             if on_done:
                 on_last += 1
             if days < _AXIS_MIN_DAYS:
@@ -421,16 +451,23 @@ def _axis_rows(session, cat: dict) -> list:
             if len(stale) > 3:
                 head += " 외 %d곳" % (len(stale) - 3)
         else:
-            color = GREEN
-            head = "%d개 %s 전부 살아 있다" % (len(live), unit)
+            color = GREEN if live else GREY
+            head = ("%d개 %s 전부 살아 있다" % (len(live), unit) if live
+                    else "판정 대상이 없다 — 전부 은퇴했거나 표본 미달")
         # 🔴 **오늘로 세면 안 된다.** 09:30 다이제스트가 나가는 시점엔 아직
         #    naver·google 만 적재됐고 유튜브·장업·미디어는 오후에 들어온다 —
         #    그걸 "2/6 수집기"로 찍어서 넷이 죽은 것처럼 보냈다(2026-12-29 실측).
         #    이 모듈의 다른 판정과 같은 규칙으로, **마지막 완결 회차**로 센다.
-        vol = "마지막 완결 회차 %s — %d/%d %s" % (tshow, on_last, len(rows), unit)
+        vol = "마지막 완결 회차 %s — %d/%d %s" % (tshow, on_last, total, unit)
+        if retired:
+            vol += " · 은퇴 %d곳(%s)" % (len(retired), ", ".join(retired))
         if young:
             vol += " · 신규 %d곳은 판정 제외(%s)" % (len(young), ", ".join(young[:4]))
-        out.append(dict(base, color=color, headline=head, volume=vol, last_ok=tshow))
+        det = note
+        if retired:
+            det += "  /  은퇴: " + " · ".join("%s — %s" % (k, gone[k]) for k in retired)
+        out.append(dict(base, color=color, headline=head, volume=vol,
+                        last_ok=tshow, detail=det))
     return out
 
 
